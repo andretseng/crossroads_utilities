@@ -26,6 +26,8 @@ from .clang import evaluate as clang_evaluate  # noqa: E402
 from .clang import record_layout as clang_record_layout  # noqa: E402
 from .ti_legacy import evaluate as ti_legacy_evaluate  # noqa: E402
 from .ti_legacy import record_layout as ti_legacy_record_layout  # noqa: E402
+from . import gnu  # noqa: E402
+from .gnu import evaluate as gnu_evaluate  # noqa: E402
 
 
 __all__ = [
@@ -34,4 +36,6 @@ __all__ = [
     "clang_record_layout",
     "ti_legacy_evaluate",
     "ti_legacy_record_layout",
+    "gnu_evaluate",
+    "gnu",
 ]

@@ -206,18 +206,24 @@ class ProjectFactsTests(unittest.TestCase):
         self.assertEqual(core["cores"], ["cpu1", "r5fss0-0"])
         self.assertIn("Cortex R.TEST", core["devices"])
 
-    def test_exit_three_and_ask_user_for_stale_and_never_built(self):
-        for build in ("Debug", "Never"):
-            output = io.StringIO()
-            with contextlib.redirect_stdout(output):
-                status = project_facts.main([str(self.project), "--build", build, "--root", str(self.root)])
-            self.assertEqual(status, 3)
-            self.assertIn(f"ASK USER: rebuild {build} in CCS, then run project_facts again", output.getvalue())
+    def test_stale_is_used_and_never_built_asks(self):
+        # user 2026-11-24: use an existing build unless it is empty
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            status = project_facts.main([str(self.project), "--build", "Debug", "--root", str(self.root)])
+        self.assertEqual(status, 0)
+        self.assertIn("STALE (the build is used anyway", output.getvalue())
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            status = project_facts.main([str(self.project), "--build", "Never", "--root", str(self.root)])
+        self.assertEqual(status, 3)
+        self.assertIn("ASK USER: build Never in CCS, then run project_facts again", output.getvalue())
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(project_facts.main([str(self.project), "--build", "C2000", "--root", str(self.root)]), 0)
 
     @unittest.skipUnless(Path("/home/andre/workspace_ccstheia/drone/escape32_boot_lp-am13e230x").is_dir(),
                          "escape32_boot project is absent")
+    @unittest.skipUnless((__import__("pathlib").Path("/home/andre/workspace_ccstheia/drone/escape32_boot_lp-am13e230x/Debug/makefile")).is_file(), "the AM13 boot uses Release_TIMER only; no Debug build")
     def test_escape32_boot_debug_smoke_and_version_disagreement(self):
         project = Path("/home/andre/workspace_ccstheia/drone/escape32_boot_lp-am13e230x")
         output = io.StringIO()

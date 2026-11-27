@@ -121,10 +121,11 @@ class RealAM13(unittest.TestCase):
         self.assertEqual((row["address"], row["section"], row["section_address"], row["section_size"], row["input_file"]),
                          (0x41, ".text.main", 0x40, 0x270, "main.o"))
 
-    def test_stale_build_stops(self):
+    @unittest.skipUnless((Path(BOOT) / "Debug" / "makefile").is_file(), "the AM13 boot uses Release_TIMER only; no stale Debug build to read")
+    def test_stale_build_is_used_with_a_note(self):
         code, out, err = run(BOOT, "--build", "Debug", "summary")     # Debug is older than .cproject
-        self.assertEqual(code, 3)
-        self.assertIn("ASK USER", out + err)
+        self.assertEqual(code, 0, err)                     # a stale build is used (user 2026-11-24); only an empty build stops
+        self.assertIn("NOTE: stale build used", err)
 
 
 AM261 = Path("/home/andre/workspace_ccstheia/motor/servo_drive_am261x-lp_r5fss0-0")

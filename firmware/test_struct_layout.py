@@ -85,10 +85,10 @@ class RealCia402(unittest.TestCase):
         got = {m["name"]: m["offset"] for m in data["members"]}
         self.assertEqual(got, {"ObjControlWord": 0, "ObjTargetPosition": 2, "ObjTargetVelocity": 4, "ObjModesOfOperation": 6})
 
-    def test_project_mode_stops_on_stale_build(self):
+    def test_project_mode_uses_stale_build_with_a_note(self):
         code, out, err = run(CIA, "--build", "FLASH", "--type", "TCiA402PDO1600", "--include", "cia402appl.h")
-        self.assertEqual(code, 3)                                              # FLASH is older than .cproject
-        self.assertIn("ASK USER", out + err)
+        self.assertEqual(code, 0, err)                     # a stale build is used (user 2026-11-24); only an empty build stops
+        self.assertIn("NOTE: stale build used", err)
 
 
 if __name__ == "__main__":

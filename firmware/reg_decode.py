@@ -111,10 +111,8 @@ def _resolve_project(project_facts, platforms, project, build_name, host_os):
         print(f"{ASK_USER}: {build_name} was generated on {item['os']} ({item['path']}); rebuild on this machine",
               file=sys.stderr)
         sys.exit(EXIT_STALE)
-    if facts["stale"]:
-        print(f"{ASK_USER}: {facts['stale'][0]}; rebuild {build_name} in CCS, then run reg_decode again",
-              file=sys.stderr)
-        sys.exit(EXIT_STALE)
+    if facts["stale"]:   # a stale build is used; only an empty build stops (user 2026-11-24)
+        print(f"NOTE: stale build used: {facts['stale'][0]}", file=sys.stderr)
     compiler, flag_args = project_facts.compile_command(project, build_name, source=None)
     family = platforms.for_compiler(compiler)["family_kind"]
     return build_dir, compiler, " ".join(flag_args), family
@@ -497,7 +495,7 @@ def main(argv=None):
         family = platforms.for_compiler(compiler)["family_kind"]
 
     # Pick the evaluate backend for this compiler family (clang vs ti_legacy).
-    backends_evaluate = backends.clang.evaluate if family == "clang" else backends.ti_legacy.evaluate
+    backends_evaluate = backends.clang.evaluate if family == "clang" else backends.gnu_evaluate if family == "gnu" else backends.ti_legacy.evaluate
 
     defs = _dump_macros(compiler, flag_string, includes, family, workdir)
     result = decode_register(reg, value_int, defs, compiler, flag_string, includes, workdir)
@@ -505,9 +503,26 @@ def main(argv=None):
         print("reg_decode: no field macros for register %r" % reg, file=sys.stderr)
         return EXIT_UNKNOWN_REGISTER
 
+    L = _ledger()
+    if L:
+        ids = L.record_many("reg_decode", [a for a in (argv if argv is not None else sys.argv[1:]) if a != "--json"], str(Path(__file__).resolve()), [
+            {"kind": "value", "subject": f"{reg}.{f['field']}", "value": f["value"], "name": f"{reg}.{f['field']}",
+             "text": f"{reg} = {value_int:#x}: {f['field']} = {f['value']}" + (f" ({f['name']})" if f.get("name") else "")}
+            for f in result.get("fields", [])])
+        for f, i in zip(result.get("fields", []), ids):
+            f["fact"] = i
     emit(result)
     return EXIT_OK
 
+
+
+def _ledger():
+    """The ledger module when a ledger is open ($LEDGER_DIR), else None (spec_ledger.md: tools write facts)."""
+    import sys as _s
+    from pathlib import Path as _P
+    _s.path.insert(0, str(_P(__file__).resolve().parent.parent / "ledger"))
+    import ledger as _l
+    return _l if _l.folder() is not None else None
 
 if __name__ == "__main__":
     sys.exit(main())

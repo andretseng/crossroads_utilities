@@ -99,10 +99,8 @@ def resolve_build(project_facts, project: Path, build_name: str):
         print(f"{ASK_USER}: {build_name} was generated on {item['os']} ({item['path']}); rebuild on this machine",
               file=sys.stderr)
         sys.exit(EXIT_ASK_USER)
-    if facts["stale"]:
-        print(f"{ASK_USER}: {facts['stale'][0]}; rebuild {build_name} in CCS, then run c_facts again",
-              file=sys.stderr)
-        sys.exit(EXIT_ASK_USER)
+    if facts["stale"]:   # a stale build is used; only an empty build stops (user 2026-11-24)
+        print(f"NOTE: stale build used: {facts['stale'][0]}", file=sys.stderr)
     return build_dir, facts
 
 
@@ -138,7 +136,12 @@ def run_ast_dump(compiler: str, args: list[str], source_path: str, function: str
     ``args`` are the build's compile-command flags (defines, includes, target flags). The compiler
     runs from the build folder so make-relative include paths and any ``@response``-expanded flags
     resolve. All output stays in /tmp; nothing is written into the project."""
-    cmd = [compiler] + list(args) + [
+    import platforms
+    try:
+        ast_compiler, ast_args, _backend = platforms.ast_compiler(compiler, args)
+    except (KeyError, RuntimeError) as exc:
+        raise EvalError(str(exc)) from None
+    cmd = [ast_compiler] + list(ast_args) + [
         "-fsyntax-only",
         "-Xclang", "-ast-dump=json",
         "-Xclang", f"-ast-dump-filter={function}",
@@ -147,6 +150,9 @@ def run_ast_dump(compiler: str, args: list[str], source_path: str, function: str
     with tempfile.TemporaryDirectory(prefix="c_facts_ast_") as tmp:
         proc = subprocess.run(cmd, cwd=str(build_dir), capture_output=True, text=True, timeout=300)
         if proc.returncode != 0:
+            if _backend == "tiarmclang-on-gcc-flags":
+                reason = next((line.strip() for line in proc.stderr.splitlines() if "error:" in line), "compiler returned nonzero")
+                raise EvalError(f"AST tools: this gcc build could not be parsed by tiarmclang: {reason}")
             raise EvalError(proc.stderr or "clang ast-dump failed")
         return proc.stdout
 
@@ -223,7 +229,7 @@ def _make_offset_to_line(source_text: str):
     boundaries = [0]
     total = 0
     for line in source_text.splitlines(keepends=True):
-        total += len(line)
+        total += len(line.encode("utf-8"))
         boundaries.append(total)
     def offset_to_line(off: int) -> int:
         if off < 0:
@@ -277,7 +283,7 @@ def _source_text(node: dict | None, source_text: str) -> str | None:
     if start_off is None or end_off is None:
         return None
     try:
-        return source_text[start_off:end_off]
+        return source_text.encode("utf-8")[start_off:end_off].decode("utf-8", errors="replace")
     except Exception:
         return None
 
@@ -690,10 +696,15 @@ def build_facts(project_facts, platforms, backends, project: Path, build_name: s
         family = platform["family_kind"]
     except KeyError:
         family = "unknown"
-    if family != "clang":
+    if family not in ("clang", "gnu"):
         print(f"AST facts not available for {family} yet", file=sys.stderr)
         sys.exit(EXIT_COMPILER_ERROR)
-    source_path = str(project / source_file)
+    from linked_resources import resolve_in_project
+    resolved_source = resolve_in_project(project, source_file)
+    if resolved_source is None:
+        print(f"no linked or project source {source_file}", file=sys.stderr)
+        sys.exit(EXIT_COMPILER_ERROR)
+    source_path = str(resolved_source)
     ast_text = run_ast_dump(comp, flgs, source_path, function, build_dir)
     decls = _parse_concatenated_json(ast_text)
 
@@ -716,7 +727,7 @@ def build_facts(project_facts, platforms, backends, project: Path, build_name: s
         sys.exit(EXIT_COMPILER_ERROR)
 
     source_path_resolved = Path(source_path).expanduser()
-    source_text = source_path_resolved.read_text(encoding="utf-8", errors="replace")
+    source_text = source_path_resolved.read_bytes().decode("utf-8", errors="replace")
     walker = _LineWalker(_make_offset_to_line(source_text))
 
     end_rng = func_node.get("range", {}).get("end") or {}
@@ -726,7 +737,9 @@ def build_facts(project_facts, platforms, backends, project: Path, build_name: s
     # Evaluate any macro-valued integer operands (best effort; results are not in the required JSON).
     _eval_macro_operands(func_node, comp, flgs, [], build_dir, backends)
 
+    backend = platforms.ast_compiler(comp, flgs)[2]
     return {
+        "backend": backend,
         "function": {"name": function, "first_line": func_first, "last_line": func_last},
         "ifs": _extract_ifs(func_node, walker, source_text),
         "conditionals": _extract_conditionals(func_node, walker, source_text, comp, flgs, [],

@@ -32,10 +32,11 @@ class Arm(unittest.TestCase):
         code, out, err = run(BOOT, "--build", "Release_TIMER", "--source", "src/io.c", "--include", "config.h", "p + 1")
         self.assertEqual(code, 2)
 
-    def test_stale_build_stops(self):
+    @unittest.skipUnless((BOOT / "Debug/makefile").is_file(), "no stale build to test with: AM13 boot uses Release_TIMER only (user 2026-11-27)")
+    def test_stale_build_is_used_with_a_note(self):
         code, out, err = run(BOOT, "--build", "Debug", "--include", "config.h", "IO_CC")
-        self.assertEqual(code, 3)
-        self.assertIn("ASK USER", out + err)
+        self.assertEqual(code, 0, err)                     # a stale build is used (user 2026-11-24); only an empty build stops
+        self.assertIn("NOTE: stale build used", err)
 
 
 @unittest.skipUnless((UMC / "Flash_lib_3phGaN_3SC/makefile").is_file(), "universal_motorcontrol_lab_f28p65x missing")

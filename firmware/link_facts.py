@@ -309,10 +309,8 @@ def select_and_check(project, facts_by_name, build_name):
         print(f"{ASK_USER}: {build_name} was generated on {item['os']} ({item['path']}); rebuild on this machine",
               file=sys.stderr)
         sys.exit(EXIT_STALE)
-    if facts["stale"]:
-        print(f"{ASK_USER}: {facts['stale'][0]}; rebuild {build_name} in CCS, then run link_facts again",
-              file=sys.stderr)
-        sys.exit(EXIT_STALE)
+    if facts["stale"]:   # a stale build is used; only an empty build stops (user 2026-11-24)
+        print(f"NOTE: stale build used: {facts['stale'][0]}", file=sys.stderr)
     return build_dir
 
 
@@ -1335,6 +1333,8 @@ def main(argv=None):
     facts_by_name = resolve_build(project)
 
     # rules / whatif-cmd are build-recipe commands; they take their context from build_ctx.
+    if command == "regions":
+        command = "summary"
     if command in ("rules", "whatif-cmd"):
         facts = facts_by_name.get(args.build)
         if facts is None:
@@ -1351,10 +1351,8 @@ def main(argv=None):
                 print(f"{ASK_USER}: {args.build} was generated on {item['os']} ({item['path']}); rebuild on this machine",
                       file=sys.stderr)
                 sys.exit(EXIT_STALE)
-            if facts["stale"]:
-                print(f"{ASK_USER}: {facts['stale'][0]}; rebuild {args.build} in CCS, then run link_facts again",
-                      file=sys.stderr)
-                sys.exit(EXIT_STALE)
+            if facts["stale"]:   # a stale build is used; only an empty build stops (user 2026-11-24)
+                print(f"NOTE: stale build used: {facts['stale'][0]}", file=sys.stderr)
         ctx = {
             "project": project,
             "build_dir": build_dir,
@@ -1392,7 +1390,7 @@ def main(argv=None):
         sys.exit(EXIT_STALE)
 
     # ignored = other map/XML files in the folder; never the ones in use.
-    in_use_names = {xml_path.name, map_path.name}
+    in_use_names = {p.name for p in (xml_path, map_path) if p is not None}
     ignored = []
     for path in sorted(build_dir.glob("*.map")):
         if path.name not in in_use_names:
@@ -1408,6 +1406,8 @@ def main(argv=None):
 
 def emit(args, src, unit, command, names, ignored=None, xml_path=None, map_path=None, build_ctx=None):
     # rules / whatif-cmd are build-recipe commands; they take their context from build_ctx.
+    if command == "regions":
+        command = "summary"
     if command in ("rules", "whatif-cmd"):
         data = _cmd_build_recipe(command, names, build_ctx)
         if args.json:
@@ -1418,6 +1418,14 @@ def emit(args, src, unit, command, names, ignored=None, xml_path=None, map_path=
         return int(data.get("script_exit", 0))
     if command == "summary":
         data = cmd_summary(src, unit, ignored or [], xml_path=xml_path, map_path=map_path)
+        if map_path:
+            project_root = Path(map_path).resolve().parent.parent
+            try:
+                from linked_resources import linked_resources
+                data["linker_scripts"] = [x["real_path"] for x in linked_resources(project_root)
+                                          if x["exists"] and x["real_path"].lower().endswith(".lds")]
+            except ImportError:
+                data["linker_scripts"] = []
     elif command == "symbol":
         data = cmd_symbol(src, names)
     elif command == "section":
@@ -1427,6 +1435,29 @@ def emit(args, src, unit, command, names, ignored=None, xml_path=None, map_path=
     else:
         print(f"unknown command {command!r}", file=sys.stderr)
         return 2
+    L = _ledger()
+    if L:
+        mp = str(Path(map_path).resolve()) if map_path and map_path != "None" else ""
+        rows, items = [], []
+        for s in data.get("symbols", []) or []:
+            if s.get("found", True) and s.get("address") is not None:
+                rows.append({"kind": "link", "file": mp, "subject": s["name"], "value": s["address"], "name": s["name"],
+                             "text": f"{s['name']} at {s['address']:#x} in {s.get('section', '')} ({s.get('input_file', '')})"}); items.append(s)
+            elif s.get("found") is False:
+                rows.append({"kind": "absent", "file": mp, "subject": s["name"], "value": "", "name": s["name"],
+                             "text": f"{s['name']} is not in the linked image"}); items.append(s)
+        for s in data.get("sections", []) or []:
+            if isinstance(s, dict) and s.get("name") is not None:
+                rows.append({"kind": "link", "file": mp, "subject": s["name"], "value": s.get("address", s.get("run_address", "")),
+                             "name": s["name"], "text": json.dumps({k: v for k, v in s.items() if k in ("name", "address", "size", "load_address", "run_address")})})
+                items.append(s)
+        for r in data.get("regions", []) or data.get("memory", []) or []:
+            if isinstance(r, dict) and r.get("name"):
+                rows.append({"kind": "link", "file": mp, "subject": r["name"], "value": r.get("used", r.get("length", "")), "name": r["name"],
+                             "text": json.dumps({k: v for k, v in r.items() if k in ("name", "origin", "length", "used", "unused")})})
+                items.append(r)
+        for it, i in zip(items, L.record_many("link_facts", [a for a in sys.argv[1:] if a != "--json"], str(Path(__file__).resolve()), rows)):
+            it["fact"] = i
     if args.json:
         print(json.dumps(data, indent=1))
     else:
@@ -1496,9 +1527,13 @@ def render_markdown(command, data, src):
                 lines.append(f"  {r['name']}.{r['field']}: 0x{r['old']:x} -> 0x{r['new']:x}")
         return "\n".join(lines) + "\n"
     if command == "summary":
-        lines.append(f"Entry point: {data['entry']['name']} @ 0x{data['entry']['address']:x} "
-                     f"({data['entry']['address']})")
+        entry = data.get("entry") or {}
+        address = entry.get("address")
+        addr_text = f"0x{address:x} ({address})" if isinstance(address, int) else "unknown (not present in link data)"
+        lines.append(f"Entry point: {entry.get('name', 'unknown')} @ {addr_text}")
         lines.append(f"Address unit: {data['unit']}")
+        if data.get("linker_scripts"):
+            lines.append("Linker script(s): " + ", ".join(data["linker_scripts"]))
         if data.get("ignored"):
             lines.append("")
             lines.append("Old artifacts in this build folder (not used):")
@@ -1509,6 +1544,8 @@ def render_markdown(command, data, src):
         lines.append("")
         lines.append("| region | page | origin | length | used | unused | used% |")
         lines.append("|--------|-----:|-------:|-------:|-----:|-------:|------:|")
+        if not data["regions"] and data.get("linker_scripts"):
+            lines.append("region usage unavailable: linked GNU linker script found, but GNU map region usage is not decoded")
         for r in data["regions"]:
             used_pct = (100 * r["used"] / r["length"]) if r["length"] else 0.0
             flag = "  <-- over 100%" if r["used"] > r["length"] else ""
@@ -1548,6 +1585,15 @@ def render_markdown(command, data, src):
         return "\n".join(lines) + "\n"
     return json.dumps(data, indent=1) + "\n"
 
+
+
+def _ledger():
+    """The ledger module when a ledger is open ($LEDGER_DIR), else None (spec_ledger.md: tools write facts)."""
+    import sys as _s
+    from pathlib import Path as _P
+    _s.path.insert(0, str(_P(__file__).resolve().parent.parent / "ledger"))
+    import ledger as _l
+    return _l if _l.folder() is not None else None
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -25,7 +25,7 @@ import xml.etree.ElementTree as ET
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sdk_inventory import DEFAULT_ROOT, TOOL_FOLDER, inventory, starts_with, version_tuple  # noqa: E402
 
-COMPILER = re.compile(r"^(tiarmclang|c29clang|cl2000|cl7x|cl6x|clpru|armcl|.*gcc|.*clang)(\.exe)?$", re.I)
+COMPILER = re.compile(r"^(tiarmclang|c29clang|cl2000|cl7x|cl6x|clpru|armcl|.*gcc(?:-[0-9][A-Za-z0-9._-]*)?|.*clang)(\.exe)?$", re.I)
 FAMILY = {"TICLANG": "armllvm", "C2000": "c2000", "C7000": "c7000", "C6000": "c6000", "C29": "c29", "PRU": "pru"}
 
 
@@ -391,6 +391,11 @@ def staleness(project, build_dir, build_name, rule_files):
         generated = [build_dir / "makefile"]
     if not generated:
         return []
+    # When the build linked, the link output is when it was built: CCS rewrites the makefiles (subdir_rules.mk)
+    # when the project changes, without building (2026-11-24: makefiles 10:16, .syscfg 10:13, last link the day before).
+    linked = sorted(build_dir.glob("*.out"), key=lambda path: path.stat().st_mtime)
+    if linked:
+        generated = linked[-1:]
     built_at = max(path.stat().st_mtime for path in generated)
     inputs = [project / ".cproject"] + sorted(project.glob("*.syscfg"))
     return [f"{build_name} was built {timestamp(max(generated, key=lambda path: path.stat().st_mtime))}, "
@@ -494,8 +499,11 @@ def related_projects(project):
 # ---------- .syscfg header ----------
 
 def syscfg_headers(project):
+    from linked_resources import linked_resources
     out = []
-    for path in sorted(project.glob("*.syscfg")):
+    paths = set(project.glob("*.syscfg"))
+    paths.update(Path(x["real_path"]) for x in linked_resources(project) if x["exists"] and x["real_path"].lower().endswith(".syscfg"))
+    for path in sorted(paths):
         text = path.read_text(encoding="utf-8", errors="replace")[:4000]
         header = {"file": path.name}
         for key in ("cliArgs", "v2CliArgs"):
@@ -680,18 +688,19 @@ def render(project, headers, builds, related):
             out.append(f"- -D (from .cproject, unresolved ${{...}} kept as is): {', '.join(entry['defines']) or 'none'}")
             if entry["undefines"]:
                 out.append(f"- -U (from .cproject): {', '.join(entry['undefines'])}")
-        out += [f"- STALE: {item}" for item in facts["stale"]]
+        out += [f"- STALE (the build is used anyway; only an empty build stops, user 2026-11-24): {item}"
+                for item in facts["stale"]]
         if facts["foreign"]:
             out.append(f"- ASK USER: rebuild {facts['name']} on this machine")
-        if not facts["built"] or facts["stale"]:
-            out.append(f"- ASK USER: rebuild {facts['name']} in CCS, then run project_facts again")
+        if not facts["built"]:
+            out.append(f"- ASK USER: build {facts['name']} in CCS, then run project_facts again")
         out += [f"- DISAGREE: {item}" for item in facts["disagree"]]
         out += [f"- MISSING: {item}" for item in facts["missing"]]
     return "\n".join(out) + "\n"
 
 
 def result_status(builds):
-    return 3 if any(not facts["built"] or facts["stale"] or facts["foreign"] for facts in builds) else 0
+    return 3 if any(not facts["built"] or facts["foreign"] for facts in builds) else 0
 
 
 def main(argv=None):

@@ -26,6 +26,7 @@ TI legacy families report "not available yet" (exit 2). STALE / not built / fore
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -107,10 +108,8 @@ def resolve_build(project_facts, project: Path, build_name: str):
         print(f"{ASK_USER}: {build_name} was generated on {item['os']} ({item['path']}); rebuild on this machine",
               file=sys.stderr)
         sys.exit(EXIT_ASK_USER)
-    if facts["stale"]:
-        print(f"{ASK_USER}: {facts['stale'][0]}; rebuild {build_name} in CCS, then run config_calls again",
-              file=sys.stderr)
-        sys.exit(EXIT_ASK_USER)
+    if facts["stale"]:   # a stale build is used; only an empty build stops (user 2026-11-24)
+        print(f"NOTE: stale build used: {facts['stale'][0]}", file=sys.stderr)
     return build_dir, facts
 
 
@@ -149,6 +148,9 @@ def run_ast_dump(compiler: str, args: list[str], source_path: str, function: str
     with tempfile.TemporaryDirectory(prefix="config_calls_ast_") as tmp:
         proc = subprocess.run(cmd, cwd=str(tmp), capture_output=True, text=True, timeout=300)
         if proc.returncode != 0:
+            if ast_backend == "tiarmclang-on-gcc-flags":
+                reason = next((line.strip() for line in proc.stderr.splitlines() if "error:" in line), "compiler returned nonzero")
+                raise EvalError(f"AST tools: this gcc build could not be parsed by tiarmclang: {reason}")
             raise EvalError(proc.stderr or "clang ast-dump failed")
         return proc.stdout
 
@@ -255,9 +257,27 @@ def _source_text(node: dict | None, source_text: str) -> str | None:
     if start_off is None or end_off is None:
         return None
     try:
-        return source_text[start_off:end_off]
+        raw = source_text.encode("utf-8")
+        text = raw[start_off:end_off].decode("utf-8", errors="replace")
+        start_char = len(raw[:start_off].decode("utf-8", errors="ignore"))
+        end_char = len(raw[:end_off].decode("utf-8", errors="ignore"))
     except Exception:
         return None
+    # A function-like macro call: clang puts the end of the expansion inside the macro's definition (another file), so
+    # the slice stops at the macro name (2026-11-24: io.c:52 `CLK_CNT(IO_TIMER_BAUD * 2)` came out as `CLK_CNT`).
+    # Extend to the matching parenthesis in this file.
+    if text and re.fullmatch(r"[A-Za-z_]\w*", text.strip()):
+        k = end_char
+        while k < len(source_text) and source_text[k] in " \t":
+            k += 1
+        if k < len(source_text) and source_text[k] == "(":
+            depth, j = 0, k
+            while j < len(source_text):
+                depth += {"(": 1, ")": -1}.get(source_text[j], 0)
+                j += 1
+                if depth == 0:
+                    return source_text[start_char:j]
+    return text
 
 
 def _int_literal_value(node: dict | None) -> int | None:
@@ -539,17 +559,20 @@ def collect_file(project_facts, platforms, backends, project: Path, build_name: 
     try:
         platform = platforms.for_compiler(comp)
         family = platform["family_kind"]
-    except KeyError:
-        family = "unknown"
-    if family != "clang":
-        print("not available yet for %s" % family, file=sys.stderr)
+        ast_comp, ast_flags, ast_backend = platforms.ast_compiler(comp, flgs)
+    except (KeyError, RuntimeError) as error:
+        print(str(error) if str(error).startswith("AST tools:") else f"AST tools: this gcc build could not be parsed by tiarmclang: {error}", file=sys.stderr)
         sys.exit(EXIT_COMPILER_ERROR)
 
-    source_path = str(project / source_file)
+    from linked_resources import resolve_in_project
+    resolved_source = resolve_in_project(project, source_file)
+    if resolved_source is None:
+        raise EvalError(f"no source file {source_file}")
+    source_path = str(resolved_source)
     source_name = Path(source_path).name
     source_path_resolved = Path(source_path).expanduser()
-    source_text = source_path_resolved.read_text(encoding="utf-8", errors="replace")
-    file_end = len(source_text)
+    source_text = source_path_resolved.read_bytes().decode("utf-8", errors="replace")
+    file_end = len(source_text.encode("utf-8"))
     walker = _LineWalker()
     includes = []
 
@@ -558,9 +581,12 @@ def collect_file(project_facts, platforms, backends, project: Path, build_name: 
     # declarations and function-like macros expanded into this file have their body elsewhere. For
     # each name, keep the definition -- the one whose body spans this file (the later occurrence).
     with tempfile.TemporaryDirectory(prefix="config_calls_ast_") as tmp:
-        cmd = [comp] + list(flgs) + ["-fsyntax-only", "-Xclang", "-ast-dump=json", source_path]
+        cmd = [ast_comp] + list(ast_flags) + ["-fsyntax-only", "-Xclang", "-ast-dump=json", source_path]
         proc = subprocess.run(cmd, cwd=str(tmp), capture_output=True, text=True, timeout=300)
         if proc.returncode != 0:
+            if ast_backend == "tiarmclang-on-gcc-flags":
+                reason = next((line.strip() for line in proc.stderr.splitlines() if "error:" in line), "compiler returned nonzero")
+                raise EvalError(f"AST tools: this gcc build could not be parsed by tiarmclang: {reason}")
             raise EvalError(proc.stderr or "clang ast-dump failed")
         decls = _parse_concatenated_json(proc.stdout)
 
@@ -582,9 +608,27 @@ def collect_file(project_facts, platforms, backends, project: Path, build_name: 
     root = decls[0]
     defns: dict[str, dict] = {}
     order: list[str] = []
+    # Byte offsets are per file, so an inline function of a header can also fall inside this file's byte range
+    # (2026-11-24: DL_Common_delayCycles calls reported at a blank line of io.c). clang's JSON omits a location's
+    # "file" when it is the same as the one printed before, so the file each declaration is in is carried along.
+    target = str(Path(source_path).resolve())
+    cur_file = None
+
+    def _files_of(node: dict):
+        for key in ("loc", "range"):
+            v = node.get(key) or {}
+            for loc in ([v] if key == "loc" else [v.get("begin") or {}, v.get("end") or {}]):
+                for sub in (loc, loc.get("spellingLoc") or {}, loc.get("expansionLoc") or {}):
+                    if sub.get("file"):
+                        yield sub["file"]
+
     for d in root.get("inner", []) or []:
+        for f in _files_of(d):
+            cur_file = f
         if d.get("kind") != "FunctionDecl" or d.get("name") is None:
             continue
+        if cur_file is None or str(Path(cur_file).resolve()) != target:
+            continue                                       # declared in another file (a header)
         body_first, body_last = _body_range(d)
         # A definition in this file has its body inside this file's byte range.
         if body_last is None or body_last > file_end:
@@ -601,7 +645,8 @@ def collect_file(project_facts, platforms, backends, project: Path, build_name: 
         writes = _extract_writes(func_node, walker, source_text, prefixes, comp, flgs,
                                  includes, build_dir, backends, source_file)
         for w in writes:
-            w["file"] = source_file
+            w["file"] = str(resolved_source)
+            w["backend"] = ast_backend
         results.extend(writes)
 
     # Sort in file and line order.
@@ -631,6 +676,8 @@ def emit_writes(writes: list[dict]) -> None:
             "value": w["value"],
             "value_int": w["value_int"],
             "path": w["path"],
+            "fact": w.get("fact"),
+            "backend": w.get("backend"),
         })
     print(json.dumps({"writes": out}, indent=1))
 
@@ -693,14 +740,34 @@ def main(argv=None) -> int:
         print(f"{ASK_USER}: {error}", file=sys.stderr)
         return EXIT_COMPILER_ERROR
 
+    L = _ledger()
+    if L:
+        proj = Path(project_dir).expanduser().resolve() if project_dir else Path(".")
+        ids = L.record_many("config_calls", [a for a in (argv if argv is not None else sys.argv[1:]) if a != "--json"], str(Path(__file__).resolve()), [
+            {"kind": "value" if w["value_int"] is not None else "line", "file": str(proj / w["file"]), "first": w["line"],
+             "subject": w["target"] + (f"[{w['index_value'] if w['index_value'] is not None else w['index']}]" if w["index"] else ""),
+             "value": w["value_int"] if w["value_int"] is not None else w["value"],
+             "text": f"{w['kind']} {w['target']} {w['op'] or ''} {w['value']}".strip(), "name": f"{w['function']}()",
+             "build": build_name or ""} for w in all_writes])
+        for w, i in zip(all_writes, ids):
+            w["fact"] = i
     if not as_json:
         for w in all_writes:
-            print(f"{w['file']}:{w['line']}: {w['kind']} {w['target']} {w['op'] or ''} {w['value']}")
+            print(f"{'[' + w['fact'] + '] ' if w.get('fact') else ''}{w['file']}:{w['line']}: {w['kind']} {w['target']} {w['op'] or ''} {w['value']}")
         return EXIT_OK
 
     emit_writes(all_writes)
     return EXIT_OK
 
+
+
+def _ledger():
+    """The ledger module when a ledger is open ($LEDGER_DIR), else None (spec_ledger.md: tools write facts)."""
+    import sys as _s
+    from pathlib import Path as _P
+    _s.path.insert(0, str(_P(__file__).resolve().parent.parent / "ledger"))
+    import ledger as _l
+    return _l if _l.folder() is not None else None
 
 if __name__ == "__main__":
     raise SystemExit(main())

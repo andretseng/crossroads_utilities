@@ -278,10 +278,8 @@ def _build_facts(project_facts, project: Path, build_name: str):
         print(f"{ASK_USER}: {build_name} was generated on {item['os']} ({item['path']}); rebuild on this machine",
               file=sys.stderr)
         sys.exit(EXIT_ERROR)
-    if facts["stale"]:
-        print(f"{ASK_USER}: {facts['stale'][0]}; rebuild {build_name} in CCS, then run asm_view again",
-              file=sys.stderr)
-        sys.exit(EXIT_STALE)
+    if facts["stale"]:   # a stale build is used; only an empty build stops (user 2026-11-24)
+        print(f"NOTE: stale build used: {facts['stale'][0]}", file=sys.stderr)
     return build_dir, facts
 
 

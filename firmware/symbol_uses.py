@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""symbol_uses.py PROJECT --build B SYMBOL [SYMBOL ...] [--json] : every place the code of this build uses a symbol (linker symbol, global variable, function, enumerator), found by the compiler (2026-11-25).
+
+Boot memory map v2r1: "where does the code use `_rom_end`, `__StackTop`, `__data_load__` and for what" was answered by text search, or not at all. The compiler's AST of every source file of the
+build holds each reference (`DeclRefExpr`) with the function it is in and its source position, macros and `#if` branches already resolved (a reference in a branch this build does not compile does not
+exist for the compiler). The tool prints, for each use: the function, file:line and the source line without its comment. Comments are never searched.
+  - the sources are the .c files of the build (its dependency files); the AST comes from the build's compiler (for a GCC build the TI Arm Clang front end with the build's flags, as the other AST tools)
+  - a symbol that only an assembly file or the linker script uses is reported as "no compiled C code uses it"
+  - the linked address of the symbol: `link_facts.py PROJECT --build B symbol NAME`
+Every use is a ledger fact. Standard library only."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "ledger"))
+import c_facts  # noqa: E402
+import call_chain  # noqa: E402
+import ledger  # noqa: E402
+import platforms  # noqa: E402
+import project_facts  # noqa: E402
+
+
+def code_of(line: str) -> str:
+    import re
+    return re.sub(r"/\*.*?\*/", "", re.sub(r"//.*", "", line)).strip()
+
+
+def uses_in(ast, text: str, names: set, this_file: str):
+    """[(symbol, function, line)] of every reference to one of `names` located in this_file."""
+    off2line = c_facts._make_offset_to_line(text)
+    out = []
+
+    def walk(n, fn):
+        if isinstance(n, dict):
+            if n.get("kind") == "FunctionDecl" and n.get("name") and any(x.get("kind") == "CompoundStmt" for x in n.get("inner", []) or []):
+                fn = n["name"]
+            if n.get("kind") == "DeclRefExpr":
+                nm = (n.get("referencedDecl") or {}).get("name")
+                if nm in names:
+                    b = (n.get("range") or {}).get("begin") or {}
+                    loc = b.get("expansionLoc") or b                  # a use inside a macro is at the place the macro is written
+                    f = loc.get("file")
+                    if loc.get("offset") is not None and (f is None or Path(f).resolve() == Path(this_file).resolve()):
+                        out.append((nm, fn, off2line(loc["offset"])))
+            for c in n.get("inner", []) or []:
+                walk(c, fn)
+    for n in ast:
+        walk(n, None)
+    return out
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(prog="symbol_uses.py")
+    p.add_argument("project"); p.add_argument("--build", required=True); p.add_argument("symbols", nargs="+"); p.add_argument("--json", action="store_true")
+    a = p.parse_args(sys.argv[1:] if argv is None else argv)
+    argv_rec = sys.argv[1:] if argv is None else list(argv)
+    me = str(Path(__file__).resolve())
+    project = Path(a.project).expanduser().resolve()
+    names = set(a.symbols)
+    try:
+        builddir, _ = c_facts.resolve_build(project_facts, project, a.build)
+    except Exception as e:
+        print(f"symbol_uses: {e}", file=sys.stderr); return 2
+    sources = [s for s in call_chain.build_sources(project, builddir) if s.suffix == ".c" and s != project]
+    if not sources:
+        print("symbol_uses: no .c sources found for this build (it was never built?)", file=sys.stderr); return 2
+    found, scanned = [], 0
+    for src in sources:
+        try:
+            rel = src.relative_to(project).as_posix()
+        except ValueError:
+            rel = str(src)
+        try:
+            comp, flags = project_facts.compile_command(project, a.build, source=rel if not rel.startswith("/") else src.name)
+            ac, af, backend = platforms.ast_compiler(comp, flags)
+            ast = c_facts._parse_concatenated_json(c_facts.run_ast_dump(ac, af, str(src), "", builddir))
+        except Exception as e:
+            print(f"symbol_uses: skipped {src.name}: {str(e)[:120]}", file=sys.stderr); continue
+        scanned += 1
+        text = src.read_text(errors="replace")
+        lines = text.splitlines()
+        for nm, fn, ln in uses_in(ast, text, names, str(src)):
+            found.append({"symbol": nm, "function": fn, "file": str(src), "line": ln, "code": code_of(lines[ln - 1]) if 1 <= ln <= len(lines) else ""})
+    uniq, keys = [], set()
+    for u in sorted(found, key=lambda x: (x["symbol"], x["file"], x["line"])):
+        k = (u["symbol"], u["file"], u["line"])
+        if k not in keys:
+            keys.add(k); uniq.append(u)
+    for u in uniq:
+        where = f"{Path(u['file']).name}:{u['line']}"
+        u["fact"] = ledger.record_fact("symbol_uses", argv_rec, "derived", u["file"], u["line"], u["line"], f"use of {u['symbol']}", f"{u['function'] or 'file scope'}() {where}: {u['code']}",
+                                       text=f"{u['symbol']} is used in {u['function'] or 'file scope'}() at {where}: {u['code']}", name=f"{u['function']}()" if u["function"] else "", build=a.build, tool_path=me)
+    missing = [s for s in a.symbols if s not in {u["symbol"] for u in uniq}]
+    if a.json:
+        print(json.dumps({"uses": uniq, "no_compiled_c_use": missing, "files_scanned": scanned}, indent=1)); return 0
+    for u in uniq:
+        print(f"{('[' + u['fact'] + '] ') if u['fact'] else ''}{u['symbol']}  {u['function'] or 'file scope'}()  {Path(u['file']).name}:{u['line']}:  {u['code']}")
+    for s in missing:
+        print(f"{s}: no compiled C code of this build ({scanned} source files) uses it; the linker script or an assembly file may (read those with link_facts.py / asm_view.py)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

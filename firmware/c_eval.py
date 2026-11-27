@@ -27,8 +27,12 @@ goes to /tmp.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import facts_log  # noqa: E402  (every result is logged for value_check.py)
 
 EXIT_OK = 0
 EXIT_COMPILER_ERROR = 2
@@ -83,7 +87,7 @@ def _back_end_for(compiler: str, platforms, backends):
     except KeyError as error:
         print(f"{ASK_USER}: {error}", file=sys.stderr)
         sys.exit(EXIT_ASK_USER)
-    return backends.clang if platform["family_kind"] == "clang" else backends.ti_legacy, platform
+    return (backends.gnu if platform["family_kind"] == "gnu" else backends.clang if platform["family_kind"] == "clang" else backends.ti_legacy), platform
 
 
 def resolve_project(project_facts, project: Path, build_name: str):
@@ -110,16 +114,25 @@ def resolve_project(project_facts, project: Path, build_name: str):
         print(f"{ASK_USER}: {build_name} was generated on {item['os']} ({item['path']}); rebuild on this machine",
               file=sys.stderr)
         sys.exit(EXIT_ASK_USER)
-    if facts["stale"]:
-        print(f"{ASK_USER}: {facts['stale'][0]}; rebuild {build_name} in CCS, then run c_eval again",
-              file=sys.stderr)
-        sys.exit(EXIT_ASK_USER)
+    if facts["stale"]:   # a stale build is used; only an empty build stops (user 2026-11-24)
+        print(f"NOTE: stale build used: {facts['stale'][0]}", file=sys.stderr)
     return build_dir, facts
 
 
 # --------------------------------------------------------------------------- #
 # command
 # --------------------------------------------------------------------------- #
+
+def _fraction(module, backends, compiler, args, expr, includes, workdir):
+    """The value of a floating expression whose value has a fraction, else None. The probes hold each value as `long long`, which cut 0.5 to 0 without a word.
+    Integer expressions (and C integer division) give no fraction; a pointer expression does not compile in the test and is left as it is."""
+    try:
+        if not module.evaluate_one(compiler, args, f"(((double)1.0 * ({expr})) != (double)(long long)({expr}))", includes, workdir):
+            return None
+        return module.evaluate_one(compiler, args, f"(long long)((double)({expr}) * 1000000000.0)", includes, workdir) / 1000000000
+    except backends.CompileError:
+        return None
+
 
 def cmd_eval(compiler: str, args: str, exprs: list[str], includes: list[str],
              platforms, backends, workdir: Path) -> dict:
@@ -139,13 +152,17 @@ def cmd_eval(compiler: str, args: str, exprs: list[str], includes: list[str],
     for expr in exprs:
         try:
             value = module.evaluate_one(compiler, args, expr, includes, workdir)
-            results.append({"expr": expr, "value": value})
-        except backends.CompileError:
-            # This expression is not a constant (or otherwise fails to compile); remember it and keep
-            # going so the other expressions still get answered.
-            failed.append(expr)
+            real = _fraction(module, backends, compiler, args, expr, includes, workdir)
+            results.append({"expr": expr, "value": value if real is None else real, **({} if real is None else {"type": "floating point (to 9 decimals)"})})
+        except backends.CompileError as error:
+            # This expression is not a constant (or otherwise fails to compile); remember it with the
+            # compiler's own first error line (e.g. an undeclared identifier) and keep going.
+            first = next((ln.strip() for ln in str(error).splitlines() if "error" in ln.lower()), "")
+            failed.append(f"{expr}  [{first.split('error:', 1)[-1].strip() or 'not a constant'}]")
     if failed:
-        raise EvalError("could not evaluate constant expression(s): " + ", ".join(failed))
+        raise EvalError("could not evaluate constant expression(s): " + "; ".join(failed)
+                        + "\nA name the compiler does not know is defined elsewhere: pass --at FILE:LINE (the line where the"
+                        " expression is used) so the macros of that line are in scope, or add --include H.")
     return {
         "results": results,
         "compiler": compiler,
@@ -169,6 +186,53 @@ class EvalError(Exception):
     """Raised by the front end when a back end reports a compiler/parse error."""
 
 
+def context_header(source: Path, line: int) -> Path:
+    """A header with the preprocessor directives of ``source`` before ``line`` (comments removed), so a probe
+    that includes it sees the macros exactly as that line does; the compiler, not this tool, decides every
+    #if. A quoted #include of a file next to the source gets its absolute path (the header lives in /tmp)."""
+    import facts_log, tempfile
+    rows = [c for c, _ in facts_log.split_comments(source.read_text(encoding="utf-8", errors="replace").splitlines()[:line - 1])]
+    out, cont = [], False
+    for code in rows:
+        s = code.strip()
+        if cont or s.startswith("#"):
+            m = re.match(r'#\s*include\s*"([^"]+)"', s)
+            if m and (source.parent / m.group(1)).is_file():
+                s = f'#include "{(source.parent / m.group(1)).resolve()}"'
+            out.append(s)
+            cont = s.endswith("\\")
+    depth = 0                                        # conditionals still open at `line`: close them after the context
+    for s in out:
+        if re.match(r"#\s*if", s):
+            depth += 1
+        elif re.match(r"#\s*endif\b", s):
+            depth -= 1
+    out += ["#endif"] * max(depth, 0)
+    path = Path(tempfile.mkdtemp(prefix="c_eval_at_")) / f"at_{source.stem}_{line}.h"
+    path.write_text("\n".join(out) + "\n", encoding="utf-8")
+    return path
+
+
+def _to_ledger(argv, project_dir, at, source, build_name, data) -> None:
+    """Each result is a ledger fact (kind value), cited at the --at line when given (spec_ledger.md)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "ledger"))
+    import ledger
+    if ledger.folder() is None:
+        return
+    base = Path(project_dir).expanduser().resolve() if project_dir else Path(".")
+    file, line = "", 0
+    if at:
+        f, _, ln = at.rpartition(":")
+        file, line = str(base / f), int(ln)
+    elif source:
+        file = str(base / source)
+    argv = [a for a in argv if a != "--json"]
+    for r in data.get("results", []):
+        r["fact"] = ledger.record_fact("c_eval", argv, "value", file, line, line, r["expr"], r["value"],
+                                       text=f"{r['expr']} = {r['value']} ({data.get('unit', '')})", name=r["expr"],
+                                       build=f"{build_name or ''} ({data.get('compiler', '')})", tool_path=str(Path(__file__).resolve()))
+
+
 def main(argv=None) -> int:
     project_facts = _load_project_facts()
     platforms = _load_platforms()
@@ -185,6 +249,7 @@ def main(argv=None) -> int:
     flags = ""
     includes: list[str] = []
     as_json = False
+    at = None
 
     exprs: list[str] = []
     i = 0
@@ -206,6 +271,8 @@ def main(argv=None) -> int:
             flags = tokens[i + 1]; i += 2; continue
         if tok.startswith("--flags="):
             flags = tok.split("=", 1)[1]; i += 1; continue
+        if tok == "--at":
+            at = tokens[i + 1]; i += 2; continue
         if tok == "--include":
             includes.append(tokens[i + 1]); i += 2; continue
         if tok.startswith("--include="):
@@ -249,6 +316,14 @@ def main(argv=None) -> int:
                 return EXIT_ASK_USER
             project = Path(project_dir).expanduser().resolve()
             build_dir, _facts = resolve_project(project_facts, project, build_name)
+            if at:
+                at_file, _, at_line = at.rpartition(":")
+                if not at_file or not at_line.isdigit(): raise EvalError(f"--at is FILE:LINE (the line whose macros are in scope), got {at}")
+                source = source or at_file
+                from linked_resources import resolve_in_project
+                at_path = resolve_in_project(project, at_file)
+                if at_path is None: raise EvalError(f"no linked or project source {at_file}")
+                includes = [str(context_header(at_path, int(at_line)))] + includes
             # Compile command comes from project_facts (the build's real compile recipe, with any
             # @response file expanded), not from a makefile read here.
             comp, flgs = project_facts.compile_command(project, build_name, source=source)
@@ -256,12 +331,23 @@ def main(argv=None) -> int:
                 print(f"{ASK_USER}: could not determine a compile command for {build_name}",
                       file=sys.stderr)
                 return EXIT_ASK_USER
+            from linked_resources import resolve_in_project
+            if source and platforms.for_compiler(comp)["family_kind"] == "gnu":
+                source_path = resolve_in_project(project, source)
+                if not source_path:
+                    raise EvalError(f"no source file {source}")
+                flgs = [*flgs, "-include", str(source_path)]
             data = cmd_eval(comp, " ".join(flgs), exprs, includes, platforms, backends, build_dir)
     except EvalError as error:
         # Compiler failed (non-constant expression, undeclared identifier, ...): print its text and
         # exit 2, exactly as the back end reported it.
         sys.stderr.write(str(error).rstrip() + "\n")
         return EXIT_COMPILER_ERROR
+    for r in data.get("results", []):                        # C semantics, but a model read 0 as the duration (gpt-6-luna 2026-11-27)
+        if r.get("value") == 0 and "/" in str(r.get("expr", "")):
+            r["note"] = "0 is C integer division (the fraction is dropped). For the fraction write one divisor as floating point, e.g. /80000000.0"
+    facts_log.record("c_eval", sys.argv[1:] if argv is None else list(argv), data)
+    _to_ledger(sys.argv[1:] if argv is None else list(argv), project_dir, at, source, build_name, data)
     if as_json:
         emit(data)
     else:

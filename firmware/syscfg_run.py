@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run SysConfig as a calculator using project_facts or explicit CLI inputs."""
 import argparse
+import csv
 import filecmp
 import json
 from pathlib import Path
@@ -22,7 +23,11 @@ PARAMETER_WORDS = ("BAUD", "IBRD", "FBRD", "PRESCAL", "DIV", "PERIOD", "LOAD")
 DEFINE_RE = re.compile(r"^\s*#define\s+([A-Za-z_]\w*)\s+(.+?)\s*$")
 STRUCT_RE = re.compile(r"\bstatic\s+const\s+([A-Za-z_]\w*(?:\s+[A-Za-z_]\w*)*)\s+([A-Za-z_]\w*)\s*=\s*\{")
 FIELD_RE = re.compile(r"\.([A-Za-z_]\w*)\s*=\s*([^,\n}]+)")
+IOMUX_FUNC_RE = re.compile(r"#define\s+(\w+)_IOMUX_FUNC\s+\(?IOMUX_(P[A-Z]\d+)_(\w+?)\)?\s*$")
 PIN_RE = re.compile(r"Defines\s+for\s+([^:]+):.*?with\s+pinCMx\s+(\S+)\s+on\s+package\s+pin\s+(\S+)", re.I)
+MSPM0_PIN_RE = re.compile(r"\b(DL_GPIO_(?:setPins|clearPins|togglePins|enableOutput|enableInput))\s*\(\s*(GPIO[A-Z0-9_]+)\s*,\s*(DL_GPIO_PIN_\w+)\s*\)")
+C2000_PIN_RE = re.compile(r"\b(GPIO_(\d+)_\w+)\b|\bGPIO_setPinConfig\s*\(\s*(GPIO_\d+_[A-Z0-9_]+)")
+PIN_RECOGNIZERS = ("am26_comment", "am13_iomux", "mspm0_driverlib", "c2000_driverlib")
 
 
 def _strip_comment(value):
@@ -46,8 +51,27 @@ def parse_generated(output_dir):
     """Extract clocks, numeric parameters, struct fields and pin comments."""
     output_dir = Path(output_dir)
     clocks, parameters, pins = [], [], []
-    for path in sorted(item for item in output_dir.rglob("*") if item.is_file() and item.suffix.lower() in {".c", ".h"}):
+    for path in sorted(item for item in output_dir.rglob("*") if item.is_file() and item.suffix.lower() in {".c", ".h", ".csv"}):
         relative = path.relative_to(output_dir)
+        if path.suffix.lower() == ".csv" and path.name.lower() == "pinmux.csv":
+            with path.open(encoding="utf-8-sig", newline="") as stream:
+                rows = list(csv.reader(stream))
+            header = next((i for i, row in enumerate(rows) if row[:3] == ["Pin", "Name", "Selected Mode"]), None)
+            if header is not None:
+                for row in rows[header + 1:]:
+                    if len(row) < 4:
+                        continue
+                    package_pin, name, selected = row[:3]
+                    # Preserve the selected pin mode when supplied, and available GPIO mux choices as options.
+                    modes = [(selected, "selected")] if selected else []
+                    modes.extend((mode, "option") for mode in row[3:] if re.fullmatch(r"GPIO\d+|(?:EPWM|SCIA|SCIB|SPI[A-B]|I2C[A-B]|MCAN|CAN[A-B])\w*", mode))
+                    for mode, mode_kind in modes:
+                        if not mode:
+                            continue
+                        pins.append(_entry(f"{name}:{mode}", f"{name} -> pin {package_pin} ({mode})", relative, 0,
+                                           "pin" if mode_kind == "selected" else "pin_option",
+                                           pad=name, package_pin=package_pin, function=mode, selected=mode_kind == "selected"))
+            continue
         text = path.read_text(encoding="utf-8", errors="replace")
         lines = text.splitlines()
         for number, line in enumerate(lines, 1):
@@ -58,11 +82,24 @@ def parse_generated(output_dir):
                     clocks.append(_entry(name, value, relative, number, "clock"))
                 if any(word in name for word in PARAMETER_WORDS) and _numeric(value):
                     parameters.append(_entry(name, value, relative, number, "define"))
+            match = IOMUX_FUNC_RE.search(line)
+            if match:                       # AM13 style: #define GPIO_<SIG>_IOMUX_FUNC IOMUX_PA26_TIMG4_0_CCP0 (pad and function)
+                pins.append(_entry(match.group(1), f"{match.group(2)} -> {match.group(3)}", relative, number, "pin",
+                                   pad=match.group(2), function=match.group(3)))
             match = PIN_RE.search(line)
             if match:
                 signal, pad, package_pin = (part.rstrip("*/") for part in match.groups())
                 pins.append(_entry(signal, f"{pad} -> {package_pin}", relative, number, "pin",
                                    pad=pad, package_pin=package_pin))
+            match = MSPM0_PIN_RE.search(line)
+            if match:
+                pins.append(_entry(match.group(3), f"{match.group(2)} -> {match.group(1)}", relative, number, "pin",
+                                   pad=match.group(2), function=match.group(1)))
+            match = C2000_PIN_RE.search(line)
+            if match:
+                token = match.group(1) or match.group(3)
+                gpio = match.group(2) or re.search(r"GPIO_(\d+)_", token).group(1)
+                pins.append(_entry(token, f"GPIO{gpio} -> {token}", relative, number, "pin", pad=f"GPIO{gpio}", function=token))
         for match in STRUCT_RE.finditer(text):
             opening = text.find("{", match.start())
             depth, end = 0, opening
@@ -85,7 +122,49 @@ def parse_generated(output_dir):
                 parameters.append(_entry(f"{match.group(2)}.{field.group(1)}", value, relative, line,
                                          "struct", type=match.group(1)))
     values = {item["label"]: item for item in clocks + parameters + pins}
+    generated = sorted(p.relative_to(output_dir).as_posix() for p in output_dir.rglob("*")
+                       if p.is_file() and p.suffix.lower() in {".c", ".h", ".csv"})
+    if not pins and generated:
+        print(f"NOTE no pin recognizer matched {', '.join(generated)}", file=sys.stderr)
     return {"clocks": clocks, "parameters": parameters, "pins": pins, "values": values}
+
+
+def mspm0_mclk(output_dir):
+    """Derive MCLK only from an explicit MSPM0 SYSPLL configuration in generated code."""
+    for path in Path(output_dir).rglob("*.c"):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if "DL_SYSCTL_configSYSPLL" not in text or "DL_SYSCTL_setMCLKSource" not in text:
+            continue
+        def field(name):
+            match = re.search(rf"\.{name}\s*=\s*([^,}}]+)", text)
+            return (match.group(1).strip(), text.count("\n", 0, match.start()) + 1) if match else (None, None)
+        args = {name: field(name) for name in ("inputFreq", "qDiv", "pDiv", "rDivClk0", "rDivClk1", "rDivClk2x", "sysPLLMCLK")}
+        ref = re.search(r"DL_SYSCTL_setSYSOSCFreq\s*\(\s*DL_SYSCTL_SYSOSC_FREQ_(BASE|4M|USER_TRIM)\s*\)", text)
+        route = re.search(r"DL_SYSCTL_setMCLKSource\s*\([^;]*?DL_SYSCTL_HSCLK_SOURCE_SYSPLL", text, re.S)
+        missing = [key for key, (value, _) in args.items() if value is None]
+        if not ref: missing.append("SYSOSC frequency selection")
+        if not route: missing.append("MCLK source selection")
+        if missing:
+            return None, f"MCLK_FREQ_HZ not recorded; missing input: {', '.join(missing)}"
+        # MSPM0G3 TRM and DriverLib enums: SYSOSC BASE=32 MHz; PDIV_1 means /1;
+        # QDIV register is encoded as multiplier-1; CLK0 divider is 2*(RDIVCLK0+1).
+        osc = {"BASE": 32_000_000, "4M": 4_000_000}.get(ref.group(1))
+        pdiv = {"DL_SYSCTL_SYSPLL_PDIV_1": 1, "DL_SYSCTL_SYSPLL_PDIV_2": 2,
+                "DL_SYSCTL_SYSPLL_PDIV_4": 4, "DL_SYSCTL_SYSPLL_PDIV_8": 8}.get(args["pDiv"][0])
+        outsel = args["sysPLLMCLK"][0]
+        rd_name = {"DL_SYSCTL_SYSPLL_MCLK_CLK0": "rDivClk0", "DL_SYSCTL_SYSPLL_MCLK_CLK1": "rDivClk1",
+                   "DL_SYSCTL_SYSPLL_MCLK_CLK2X": "rDivClk2x"}.get(outsel)
+        if osc is None or pdiv is None or rd_name is None or not re.fullmatch(r"\d+[uUlL]*", args["qDiv"][0]) or not re.fullmatch(r"\d+[uUlL]*", args[rd_name][0]):
+            return None, "MCLK_FREQ_HZ not recorded; missing input: unsupported SYSOSC/PLL enum or selected output divisor"
+        qdiv, rdiv = int(re.sub(r"[uUlL]+$", "", args["qDiv"][0])), int(re.sub(r"[uUlL]+$", "", args[rd_name][0]))
+        hz = osc * (qdiv + 1) // pdiv // (2 * (rdiv + 1))
+        inputs = [{"name": "SYSOSC", "value": f"{osc} Hz", "file": path.name,
+                   "line": text.count("\n", 0, ref.start()) + 1}]
+        inputs += [{"name": k, "value": v, "file": path.name, "line": n} for k, (v, n) in args.items()]
+        return {"label": "MCLK_FREQ_HZ", "value": str(hz), "file": path.name,
+                "line": args["sysPLLMCLK"][1], "kind": "computed_clock", "inputs": inputs,
+                "formula": "SYSOSC * (qDiv + 1) / pDiv / (2 * (selected rDiv + 1))"}, None
+    return None, "MCLK_FREQ_HZ not recorded; missing input: generated SYSPLL/MCLK setup"
 
 
 def diff_facts(before, after):
@@ -129,7 +208,7 @@ def compare_generated(generated, reference):
 
 def diagnostics(output, exit_code=0):
     lines = output.splitlines()
-    errors = [line for line in lines if re.search(r"\berror\b", line, re.I)]
+    errors = [line for line in lines if re.search(r"\berror\b(?!\(s\))", line, re.I)]
     if exit_code and not errors:
         errors = lines
     return {"errors": errors,
@@ -232,8 +311,8 @@ def _project_mode(project, build_name):
         asks.append(f"install {sdk_path} or rebuild with an installed SDK")
     if facts["foreign"]:
         asks.append(f"rebuild {build_name} on this machine")
-    if not facts["built"] or facts["stale"]:
-        asks.append(f"rebuild {build_name} in CCS, then run project_facts again")
+    if not facts["built"]:   # a stale build is used; only an empty build stops (user 2026-11-24)
+        asks.append(f"build {build_name} in CCS, then run project_facts again")
     if asks:
         return {"blocked": True, "asks": asks, "project_facts": facts, "project": project}
     if not facts["sysconfig"] or not facts["sysconfig"]["regenerate"]:
@@ -275,6 +354,12 @@ def calculate(mode, action, assignments):
     result["base"] = base_run
     if base_run["exit_code"] == 0 and not base_run["errors"]:
         result["base"]["facts"] = parse_generated(base_output)
+        clock, note = mspm0_mclk(base_output)
+        result["base"]["mclk"] = clock
+        result["base"]["mclk_note"] = note
+        if clock:
+            result["base"]["facts"]["clocks"].append(clock)
+            result["base"]["facts"]["values"][clock["label"]] = clock
         result["base"]["regenerate"] = compare_generated(base_output, mode["reference"])
     if action == "whatif" and base_run["exit_code"] == 0 and not base_run["errors"]:
         whatif_output = workspace / "whatif_output"
@@ -325,6 +410,10 @@ def render(result):
                 out += ["- ignored build outputs: " + (", ".join(check["ignored"]) or "none")]
                 out += [f"- {item['file']}: {item['difference']}" for item in check["files"]]
             out += [""] + _facts_markdown(run["facts"], f"{label.capitalize()} facts")
+            if run.get("mclk_note"):
+                out += ["", f"- {run['mclk_note']}"]
+            elif run.get("mclk"):
+                out += ["", f"- MCLK_FREQ_HZ = {run['mclk']['value']} Hz; inputs: " + ", ".join(f"{x['name']}={x['value']} ({x['file']}:{x['line']})" for x in run['mclk']['inputs'])]
     if "diff" in result:
         out += ["", "## DIFF", ""]
         out += [f"- {item['label']}: {item['old']} -> {item['new']} ({item['file']}:{item['line']})"
@@ -350,6 +439,8 @@ def parse_args(argv=None):
     if args.project in ("facts", "whatif"):
         shifted = [value for value in [args.action, *args.assignments] if value is not None]
         args.action, args.assignments, args.project = args.project, shifted, None
+    if args.action is None:
+        args.action = "facts"
     if args.action not in ("facts", "whatif"):
         parser.error("action must be facts or whatif")
     if args.action == "whatif" and not args.assignments:
@@ -369,6 +460,28 @@ def main(argv=None):
             status = run["exit_code"] or (1 if run["errors"] else 0)
     except (OSError, ValueError) as error:
         result, status = {"error": str(error)}, 2
+    L = _ledger()
+    run = (result.get("whatif") or result.get("base") or {}) if isinstance(result, dict) else {}
+    values = ((run.get("facts") or {}).get("values") or {}) if isinstance(run, dict) else {}
+    if L and values and "whatif" not in result:        # a what-if is a calculation, not a fact of the project
+        gen = Path(args.project).expanduser().resolve() / args.build / "syscfg" if args.project and args.build else None
+        build_root = Path(args.project).expanduser().resolve() / args.build if args.project and args.build else None
+        def where(f):
+            if gen and (gen / f).is_file():
+                return str(gen / f)                  # the build's own generated file, which the code compiles
+            if build_root and f and build_root.is_dir():
+                # MSPM0 / GCC builds keep the generated files in <build>/ or <build>/excluded/, not <build>/syscfg/ (DShot v2r4 2026-11-25: a random /tmp path per run made
+                # 495 replays "not give this fact"): the file with that name in the build folder, else a path that does not change between runs
+                hit = next((x for x in sorted(build_root.rglob(Path(f).name)) if x.is_file()), None)
+                return str(hit) if hit else str(build_root / "syscfg_run_output" / f)
+            return f
+        items = list(values.values())
+        ids = L.record_many("syscfg_run", [a for a in sys.argv[1:] if a != "--json"], str(Path(__file__).resolve()), [
+            {"kind": "config", "file": where(v.get("file", "")), "first": v.get("line") or 0, "subject": v.get("label", k),
+             "value": v.get("value", ""), "name": v.get("label", k), "text": f"{v.get('label', k)} = {v.get('value', '')} ({v.get('kind', '')})"}
+            for k, v in values.items()])
+        for v, i in zip(items, ids):
+            v["fact"] = i
     if args.json:
         print(json.dumps(result, indent=1, default=str))
     elif "error" in result:
@@ -377,6 +490,15 @@ def main(argv=None):
         sys.stdout.write(render(result))
     return status
 
+
+
+def _ledger():
+    """The ledger module when a ledger is open ($LEDGER_DIR), else None (spec_ledger.md: tools write facts)."""
+    import sys as _s
+    from pathlib import Path as _P
+    _s.path.insert(0, str(_P(__file__).resolve().parent.parent / "ledger"))
+    import ledger as _l
+    return _l if _l.folder() is not None else None
 
 if __name__ == "__main__":
     raise SystemExit(main())

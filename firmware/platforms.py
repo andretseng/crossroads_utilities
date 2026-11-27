@@ -14,6 +14,7 @@ to know the compiler-specific details itself.
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 # family token -> measurement properties.
 _PLATFORMS = {
@@ -56,7 +57,7 @@ def for_compiler(path: str) -> dict:
     name = Path(path).name.lower().removesuffix(".exe")
     # A cross toolchain name ends in ``-gcc`` (e.g. ``arm-none-eabi-gcc``); treat any such name as
     # GNU. Otherwise match the exact known name.
-    if name.endswith("-gcc"):
+    if name == "gcc" or name.endswith("-gcc") or re.fullmatch(r"(?:.*-)?gcc(?:-[0-9][A-Za-z0-9._-]*)?", name):
         family = "gnu"
     else:
         family = _FAMILY_BY_NAME.get(name, name)
@@ -64,3 +65,44 @@ def for_compiler(path: str) -> dict:
         return _PLATFORMS[family]
     except KeyError:
         raise KeyError("no platform table for compiler %r (family %r)" % (path, family)) from None
+
+
+def ast_compiler(compiler: str, args: list[str]):
+    """Choose the AST frontend and adapt GNU flags for TI's LLVM frontend.
+
+    Returns (compiler, flags, backend). GNU builds use an installed TI armclang and its
+    target triple. GCC built-in include directories are added as system includes.
+    """
+    platform = for_compiler(compiler)
+    if platform["family_kind"] == "clang":
+        return compiler, list(args), platform["family_kind"]
+    if platform["family_kind"] != "gnu":
+        raise RuntimeError(f"AST tools are not available for compiler family {platform['family_kind']} ({Path(compiler).name})")
+    import os
+    import shutil
+    import subprocess
+    root = Path.home() / "ti"
+    candidates = sorted(root.glob("*/ccs/tools/compiler/ti-cgt-armllvm_*/bin/tiarmclang"))
+    ast_compiler = os.environ.get("TIARMCLANG") or (str(candidates[-1]) if candidates else shutil.which("tiarmclang"))
+    if not ast_compiler or not Path(ast_compiler).is_file():
+        raise RuntimeError("AST tools: this gcc build could not be parsed by tiarmclang: executable not found")
+    # gcc only warns about these; clang's error stopped the whole AST dump (escape32 MSPM0 config.c 2026-11-27)
+    args = [*args, "-Wno-error=incompatible-pointer-types", "-Wno-error=int-conversion", "-Wno-error=implicit-function-declaration"]
+    march = next((x.split("=",1)[1] for x in args if x.startswith("-march=")), "")
+    target = {"armv6-m": "thumbv6m-ti-none-eabi"}.get(march)
+    if not target:
+        raise RuntimeError(f"AST tools: this gcc build could not be parsed by tiarmclang: unsupported target architecture {march or '(unspecified)'}")
+    builtins=[]
+    try:
+        p=subprocess.run([compiler,"-E","-v","-x","c","/dev/null"],capture_output=True,text=True,timeout=30)
+        in_paths=False
+        for line in p.stderr.splitlines():
+            if "#include <...> search starts here:" in line: in_paths=True; continue
+            if "End of search list." in line: in_paths=False; continue
+            if in_paths and line.strip(): builtins += ["-isystem",line.strip()]
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"AST tools: this gcc build could not be parsed by tiarmclang: cannot read GCC include paths ({exc})") from None
+    drop_prefix=("-march=","-mfloat-abi=","-gstrict-dwarf","-gdwarf")
+    flags=[x for x in args if x != "-mthumb" and x != "-fsingle-precision-constant" and not x.startswith(drop_prefix)]
+    flags=["--target="+target,"-mthumb","-Wno-int-conversion",*flags,*builtins]
+    return ast_compiler,flags,"tiarmclang-on-gcc-flags"

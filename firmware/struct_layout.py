@@ -113,10 +113,8 @@ def resolve_project(project_facts, project: Path, build_name: str):
         print(f"{ASK_USER}: {build_name} was generated on {item['os']} ({item['path']}); rebuild on this machine",
               file=sys.stderr)
         sys.exit(EXIT_ASK_USER)
-    if facts["stale"]:
-        print(f"{ASK_USER}: {facts['stale'][0]}; rebuild {build_name} in CCS, then run struct_layout again",
-              file=sys.stderr)
-        sys.exit(EXIT_ASK_USER)
+    if facts["stale"]:   # a stale build is used; only an empty build stops (user 2026-11-24)
+        print(f"NOTE: stale build used: {facts['stale'][0]}", file=sys.stderr)
     return build_dir, facts
 
 
@@ -218,12 +216,30 @@ def main(argv=None) -> int:
             return EXIT_COMPILER_ERROR
         sys.stderr.write(str(error) + "\n")
         return EXIT_COMPILER_ERROR
+    L = _ledger()
+    if L:
+        ids = L.record_many("struct_layout", [a for a in (argv if argv is not None else sys.argv[1:]) if a != "--json"], str(Path(__file__).resolve()), [
+            {"kind": "value", "subject": f"{type_name}.{m['name']}", "value": m["offset"], "name": f"{type_name}.{m['name']}",
+             "text": f"{type_name}.{m['name']} offset {m['offset']} ({data.get('unit', '')})"
+                     + (f", bits {m['bit_lsb']}+{m['bit_size']}" if m.get("bit_size") else ""), "build": build_name or ""}
+            for m in data.get("members", [])])
+        for m, i in zip(data.get("members", []), ids):
+            m["fact"] = i
     if as_json:
         emit(data)
     else:
         print(json.dumps(data, indent=1))
     return EXIT_OK
 
+
+
+def _ledger():
+    """The ledger module when a ledger is open ($LEDGER_DIR), else None (spec_ledger.md: tools write facts)."""
+    import sys as _s
+    from pathlib import Path as _P
+    _s.path.insert(0, str(_P(__file__).resolve().parent.parent / "ledger"))
+    import ledger as _l
+    return _l if _l.folder() is not None else None
 
 if __name__ == "__main__":
     raise SystemExit(main())

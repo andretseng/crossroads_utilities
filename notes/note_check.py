@@ -19,6 +19,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "firmware"))      # source_lines.py lives in ../firmware
 import source_lines  # noqa: E402  shared cite parser — never invent another
 import tw_wording  # noqa: E402
 

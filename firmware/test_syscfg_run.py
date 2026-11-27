@@ -67,6 +67,23 @@ class ParserTests(unittest.TestCase):
                          ["board.lst", "board.obj", "x.d", "x.dot", "x.o", "x.pp", "x.rov.xs"])
 
 
+class PinIntegrationTests(unittest.TestCase):
+    MSP = Path("/home/andre/workspace_ccstheia/mspm0+/gpio_toggle_output_LP_MSPM0G5187_nortos_ticlang/Debug")
+    C2000 = Path("/home/andre/workspace_ccstheia/power/dab_F28003x/RELEASE/syscfg")
+
+    def test_mspm0_generated_pin_comments(self):
+        facts = syscfg_run.parse_generated(self.MSP)
+        pins = {p["label"]: p for p in facts["pins"]}
+        self.assertEqual(pins["USER_SWITCH_1"]["value"], "14 -> 49")
+        self.assertEqual(pins["USER_LED_1"]["value"], "30 -> 1")
+
+    def test_c2000_pinmux_csv_options(self):
+        facts = syscfg_run.parse_generated(self.C2000)
+        opts = {p["label"] for p in facts["pins"]}
+        self.assertIn("GPIO28:EPWM7_A", opts)
+        self.assertIn("GPIO0:EPWM1_A", opts)
+
+
 class RunnerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -190,7 +207,7 @@ class Escape32IntegrationTests(unittest.TestCase):
         with contextlib.redirect_stdout(output):
             status = syscfg_run.main([str(self.PROJECT), "--build", "Release", "facts"])
         self.assertEqual(status, 3)
-        self.assertIn("ASK USER: rebuild Release in CCS, then run project_facts again", output.getvalue())
+        self.assertIn("ASK USER: build Release in CCS, then run project_facts again", output.getvalue())
         self.assertIn("SysConfig was not run", output.getvalue())
 
 
