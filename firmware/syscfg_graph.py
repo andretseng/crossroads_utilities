@@ -286,6 +286,56 @@ def reference_command(a, project: Path, argv_rec, me) -> int:
     return 0
 
 
+def instances(rows: list[str]) -> list[tuple[str, str, str]]:
+    """(script variable, $name, assigned hardware block or '') of every module instance of a .syscfg."""
+    names, blocks = {}, {}
+    for line in rows:
+        m = re.match(r'^\s*(\w+)\.\$name\s*=\s*"([^"]+)"', line)
+        if m:
+            names.setdefault(m.group(1), m.group(2))
+        m = re.match(r'^\s*(\w+)\.peripheral\.\$(?:assign|suggestSolution)\s*=\s*"([^"]+)"', line)
+        if m:
+            blocks.setdefault(m.group(1), m.group(2))
+    return [(v, n, blocks.get(v, "")) for v, n in names.items()]
+
+
+EVENT = re.compile(r"^(Zero|Period|CountUpCmp\w+|CountDownCmp\w+):(\w+)$")
+
+
+def high_fraction(label: str, counter_mode: str) -> str:
+    """High fraction of one up-down period from an output-action node label ('X / (Zero:LOW / Period:HIGH / CountUpCmpA:HIGH / ...)'),
+    by counting. Says why when it cannot: nothing is assumed for another counter mode, action or event."""
+    parts = [x.strip(" ()") for x in label.split(" / ")][1:]
+    found = [EVENT.match(x) for x in parts]
+    if not parts or not all(found):
+        return "waveform not computed: the label holds an event this tool does not know"
+    ev = {m.group(1): m.group(2) for m in found}
+    ups = [k for k in ev if k.startswith("CountUp")]
+    downs = [k for k in ev if k.startswith("CountDown")]
+    if not counter_mode.endswith("UP_DOWN"):
+        return f"waveform not computed: counter mode {counter_mode or 'not set in the .syscfg'} (only up-down is computed)"
+    if len(ups) != 1 or len(downs) != 1 or not {"Zero", "Period"} <= set(ev) or any(v not in ("HIGH", "LOW") for v in ev.values()):
+        return "waveform not computed: needs HIGH/LOW at Zero, Period, one up compare and one down compare"
+    z, a, p, b = (int(ev[k] == "HIGH") for k in ("Zero", ups[0], "Period", downs[0]))
+    cu, cd = ups[0][len("CountUp"):], downs[0][len("CountDown"):]
+    text = f"{(a + p) / 2:g}"
+    for k, name in (((z - a) / 2, cu), ((b - p) / 2, cd)):
+        if k:
+            text += f" {'+' if k > 0 else '-'} {abs(k):g}*{name}/P"
+    return (f"high fraction of one up-down period = {text}  (P = period count, {cu}/{cd} = compare counts, 0 < compare < P; at this output-action stage, "
+            "before dead-band, trip and software force)")
+
+
+def find_instance(text: str, known: list[tuple[str, str, str]]) -> str | None:
+    """The variable of the instance meant by `text`: its variable, $name or block exactly, else the only one whose variable or $name contains it."""
+    low = text.lower()
+    for test in (lambda v, n, b: low in (v.lower(), n.lower(), b.lower()), lambda v, n, b: low in v.lower() or low in n.lower()):
+        hit = [v for v, n, b in known if test(v, n, b)]
+        if hit:
+            return hit[0] if len(hit) == 1 else None
+    return None
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="syscfg_graph.py")
     p.add_argument("project"); p.add_argument("--build", required=True); p.add_argument("--dot")
@@ -397,8 +447,12 @@ def main(argv=None) -> int:
                 mm = re.match(r'^\s*(\w+)\.[\w.$\[\]"]+\s*=\s*"(\w+)"\s*;', l)
                 if mm and mm.group(2) in targets and not mm.group(1).startswith(("scripting", "sysctl")):
                     var = mm.group(1); break
+        if not var:                                            # the script variable (mcpwm1), or the only instance whose variable or $name holds the text
+            var = find_instance(name, instances(rows))
         if not var:
-            print(f"syscfg_graph: no SysConfig instance named {name!r} (tried {sorted(want)}) in {cfg.name}", file=sys.stderr); return 2
+            known = "; ".join(f"{v} ({n}{', ' + b if b else ''})" for v, n, b in instances(rows))
+            print(f"syscfg_graph: no SysConfig instance matches {name!r} (not found, or more than one) in {cfg.name}. "
+                  f"Run `settings` again with one of: {known or 'no instance with a $name'}", file=sys.stderr); return 2
         lines = []
         inst_name = None
         for i, l in enumerate(rows, 1):
@@ -410,6 +464,17 @@ def main(argv=None) -> int:
                 fid = ledger.record_fact("syscfg_graph", argv_rec, "config", str(cfg), i, i, l.split("=")[0].strip(), l.split("=", 1)[1].strip().rstrip(";"),
                                          text=l.strip(), name=var, build=a.build, tool_path=me)
                 lines.append(f"{('[' + fid + '] ') if fid else ''}{cfg.name}:{i}: {l.strip()}")
+        # what the connection graph says about this instance's hardware block: configured nodes, their routes, and computed output fractions
+        block = next((b for v, _, b in instances(rows) if v == var), "")
+        prefix = next((x for x in (block, block[1:], block[2:]) if x and any(n.startswith(x + "_") for n in nodes)), "")
+        mode = next((m.group(1) for l in rows if (m := re.match(rf'^\s*{re.escape(var)}\..*counterMode\s*=\s*"([^"]+)"', l))), "")
+        for node in sorted(n for n in nodes if prefix and n.startswith(prefix + "_") and "(" in nodes[n]):
+            wires = "; ".join(f"-> {e['to']} [{e['label']}]" for e in edges if e["from"] == node and e["label"])
+            text = f"{node}: {nodes[node]}" + (f"  {wires}" if wires else "")
+            extra = [high_fraction(nodes[node], mode)] if "CountUp" in nodes[node] else []
+            for t_ in [text] + [f"{node} {x}" for x in extra]:
+                fid = ledger.record_fact("syscfg_graph", argv_rec, "config" if t_ == text else "derived", str(dot), 0, 0, node, t_, text=t_, name=var, build=a.build, tool_path=me)
+                lines.append(f"{('[' + fid + '] ') if fid else ''}graph {t_}")
         result.update(instance=var, file=str(cfg))
         lines.insert(0, f"instance {var} ({', '.join(sorted(want))}) in {cfg.name}")
         gen_files = sorted((project / a.build).rglob("ti_*_config.c"))

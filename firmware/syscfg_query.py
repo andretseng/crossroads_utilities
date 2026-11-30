@@ -9,7 +9,7 @@ Commands:
   get EXPR [EXPR ...]     the value of each JavaScript expression, e.g.   get mcpwm1.timeBase.pwmFreq mcpwm1.timeBase.tbClkFreq
   props EXPR              every property of an instance or a sub-configuration with its current value (computed ones included), e.g.   props mcpwm1.timeBase
   modules                 the modules SysConfig loaded for this project (what it can compute)
-  instances MODULE        the instance names of a module, e.g.   instances /drivers/mcpwm/mcpwm
+  instances [MODULE]      the instance names SysConfig has (all modules, or one), e.g.   instances /drivers/mcpwm
 The variable names (mcpwm1, TIMER1, ...) are the ones of the project's .syscfg (`syscfg_graph.py ... settings NODE` shows them). SysConfig's errors and warnings are printed too.
 Every value is a ledger fact. Standard library only."""
 from __future__ import annotations
@@ -43,6 +43,8 @@ def snippet(command: str, names: list[str]) -> list[str]:
             f"else {{ console.log('{TAG}\\t' + path + '.' + k + '\\t' + JSON.stringify(v)); }} }} }})({e}, {json.dumps(e)}, 0);")
     elif command == "modules":
         out.append(f"for (const k of Object.keys(system.modules)) {{ console.log('{TAG}\\t' + k + '\\t'); }}")
+    elif command == "instances" and not names:
+        out.append(f"for (const k of Object.keys(system.modules)) {{ for (const i of (system.modules[k].$instances || [])) {{ console.log('{TAG}\\t' + k + '\\t' + i.$name); }} }}")
     elif command == "instances":
         out.append(f"try {{ for (const i of system.modules[{json.dumps(names[0])}].$instances) {{ console.log('{TAG}\\t' + {json.dumps(names[0])} + '\\t' + i.$name); }} }} catch (e) {{ console.log('{TAG}\\t' + {json.dumps(names[0])} + '\\tERROR ' + e); }}")
     return out
@@ -56,7 +58,7 @@ def main(argv=None) -> int:
     a = p.parse_args(sys.argv[1:] if argv is None else argv)
     argv_rec = sys.argv[1:] if argv is None else list(argv)
     me = str(Path(__file__).resolve())
-    if a.command in ("get", "props", "instances") and not a.names:
+    if a.command in ("get", "props") and not a.names:
         print("syscfg_query: " + a.command + " needs a name or expression", file=sys.stderr); return 2
     project = Path(a.project).expanduser().resolve()
     mode = syscfg_run._project_mode(str(project), a.build)
@@ -87,6 +89,10 @@ def main(argv=None) -> int:
         print("SysConfig: " + str(n))
     if not rows:
         print("SysConfig printed nothing for this query (exit code %s): check the names with `modules` / `instances` / syscfg_graph.py settings" % run["exit_code"])
+    if run["exit_code"] != 0 or not rows or any(v.startswith("ERROR") for _, v in rows):
+        import syscfg_graph                                  # a wrong name is answered with the names that exist
+        known = syscfg_graph.instances(cfg.read_text(errors="replace").splitlines())
+        print("Names for this project, variable ($name, block): " + "; ".join(f"{v} ({n}{', ' + b if b else ''})" for v, n, b in known))
     return 0 if run["exit_code"] == 0 else 1
 
 

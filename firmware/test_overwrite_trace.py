@@ -70,6 +70,22 @@ class Writers(unittest.TestCase):
         self.assertFalse(flag_values([{"value": 1666}, {"value": 1666}]))
 
 
+class Coverage(unittest.TestCase):
+    def test_status_names_partial_and_no_match(self):
+        from overwrite_trace import status_of
+        self.assertEqual(status_of([1], 3, 3), "ok")
+        self.assertEqual(status_of([], 3, 3), "no-match")
+        self.assertEqual(status_of([1], 2, 3), "partial")
+        self.assertEqual(status_of([], 0, 3), "partial")
+
+    def test_store_through_a_pointer_member_is_a_target(self):
+        from overwrite_trace import _pointer_member
+        node = {"kind": "UnaryOperator", "opcode": "*", "inner": [{"kind": "ImplicitCastExpr", "inner": [{"kind": "MemberExpr", "name": "trig"}]}]}
+        self.assertEqual(_pointer_member(node), "trig")
+        self.assertIsNone(_pointer_member({"kind": "UnaryOperator", "opcode": "-", "inner": [{"kind": "MemberExpr", "name": "trig"}]}))
+        self.assertIsNone(_pointer_member({"kind": "UnaryOperator", "opcode": "*", "inner": [{"kind": "DeclRefExpr"}]}))
+
+
 @unittest.skipUnless((P / "Debug/makefile").is_file(), "escape32_drv8300 project missing")
 class Real(unittest.TestCase):
     def test_period_init_and_runtime_overwrite_both_listed(self):
@@ -82,6 +98,13 @@ class Real(unittest.TestCase):
         self.assertEqual(by[("system_config.c", "pwmPeriod")]["value"], 1666)
         self.assertTrue(any(r["name"] == "DL_MCPWM_setTimeBasePeriodActive" and r["function"] == "HAL_setupPWMs" for r in d["setters"]))
         self.assertTrue(d["overwrite_suspected"])
+        self.assertEqual(d["status"], "ok")
+
+    def test_pointer_member_store_found_in_the_real_build(self):
+        p = subprocess.run([sys.executable, str(HERE / "overwrite_trace.py"), str(P), "--build", "Debug", "DownCountTriggerSource$", "--json", "--no-eval"],
+                           capture_output=True, text=True, timeout=1500)
+        d = json.loads(p.stdout)
+        self.assertTrue(any(r["name"] == "*pwmDownCountTriggerSource" and r["function"] == "HAL_SetupThreeShuntPWMConfig" for r in d["setters"]), d["setters"])
 
 
 if __name__ == "__main__":

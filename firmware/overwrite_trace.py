@@ -13,7 +13,11 @@ Each setter shows its function, file:line and value text; the value is evaluated
 Different evaluated values for matching setters are flagged OVERWRITE?: the tool cannot know which two setters reach the same register, so
 read the list with the driver call that applies the struct (call_chain.py / when_runs.py give the order) and decide; it never states a winner.
 Platform-neutral: no vendor API name is built in. Choose PROP_REGEX from the names in the register document or the driver API.
-Every setter is a ledger fact. Standard library only."""
+  - assign through a pointer member `*h->triggerSource = EXPR` (listed as `*triggerSource`).
+
+Coverage is bounded and printed first: `status: ok | partial | no-match`, files scanned of files expected, skipped files, and sources of the
+build that are not .c. Exit code 0 ok, 3 no match, 4 partial (rows are still printed). It is an inventory of matching writes only.
+Every row is a ledger fact. Standard library only."""
 from __future__ import annotations
 
 import argparse
@@ -28,6 +32,25 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "ledger"))
 
 ASSIGN_OPS = {"=", "|=", "&=", "^=", "<<=", ">>=", "+=", "-="}
+LIMITS = ("Matching-write inventory only. This result does not establish shared hardware identity, execution order, final configuration, "
+          "waveform, or physical meaning. Not covered: writes through a plain pointer variable, memcpy/DMA, assembly, libraries, non-.c sources.")
+
+
+def _pointer_member(node: dict) -> str | None:
+    """Member name of `*a->b` / `*a.b` used as a store target, else None."""
+    if node.get("kind") != "UnaryOperator" or node.get("opcode") != "*":
+        return None
+    while node.get("inner"):
+        node = node["inner"][0]
+        if node.get("kind") == "MemberExpr":
+            return node.get("name")
+        if node.get("kind") not in ("ImplicitCastExpr", "ParenExpr", "CStyleCastExpr"):
+            return None
+    return None
+
+
+def status_of(rows: list, scanned: int, expected: int) -> str:
+    return "partial" if scanned < expected else ("ok" if rows else "no-match")
 
 
 def _pos(loc: dict, file_lines):
@@ -134,6 +157,9 @@ def writers_in(ast, prop_re: str, this_file: str, source_of=None):
                 f = node_file if not (begin.get("expansionLoc") or begin).get("file") else (begin.get("expansionLoc") or begin)["file"]
                 text = _text(inner[1], source(f)) or ""
                 add("assign", lhs["name"], fn, node_file, n, f"{n['opcode']} {text}")
+            elif (member := _pointer_member(lhs)) and rx.search(member):
+                f = node_file if not (begin.get("expansionLoc") or begin).get("file") else (begin.get("expansionLoc") or begin)["file"]
+                add("assign", "*" + member, fn, node_file, n, f"{n['opcode']} {_text(inner[1], source(f)) or ''}")
         elif kind == "CallExpr" and inner:
             callee = inner[0]
             while callee.get("kind") in ("ImplicitCastExpr", "ParenExpr") and callee.get("inner"):
@@ -196,10 +222,12 @@ def main(argv=None) -> int:
         builddir, _ = c_facts.resolve_build(project_facts, project, a.build)
     except Exception as e:
         print(f"overwrite_trace: {e}", file=sys.stderr); return 2
-    sources = [s for s in call_chain.build_sources(project, builddir) if s.suffix == ".c" and s != project]
+    built = [s for s in call_chain.build_sources(project, builddir) if s != project]
+    sources = [s for s in built if s.suffix == ".c"]
+    not_c = sorted(s.name for s in built if s.suffix != ".c")
     if not sources:
         print("overwrite_trace: no .c sources found for this build (it was never built?)", file=sys.stderr); return 2
-    rows, scanned = [], 0
+    rows, scanned, skipped = [], 0, []
     for src in sources:
         try:
             rel = src.relative_to(project).as_posix()
@@ -210,7 +238,7 @@ def main(argv=None) -> int:
             ac, af, _backend = platforms.ast_compiler(comp, flags)
             ast = c_facts._parse_concatenated_json(c_facts.run_ast_dump(ac, af, str(src), "", builddir))
         except Exception as e:
-            print(f"overwrite_trace: skipped {src.name}: {str(e)[:120]}", file=sys.stderr); continue
+            skipped.append(f"{src.name}: {str(e)[:120]}"); continue
         scanned += 1
         rows.extend(writers_in(ast, a.prop_regex, str(src)))
     uniq, keys = [], set()
@@ -229,8 +257,17 @@ def main(argv=None) -> int:
                                        text=f"{r['kind']} setter of {r['name']} in {r['function'] or 'file scope'}() at {where}: {r['text']}" + (f" (value {r['value']})" if r["value"] is not None else ""),
                                        name=f"{r['function']}()" if r["function"] else "", build=a.build, tool_path=me)
     differs = flag_values(uniq)
+    status = status_of(uniq, scanned, len(sources))
+    code = {"ok": 0, "no-match": 3, "partial": 4}[status]
     if a.json:
-        print(json.dumps({"setters": uniq, "overwrite_suspected": differs, "files_scanned": scanned}, indent=1)); return 0
+        print(json.dumps({"status": status, "limitations": LIMITS, "files_expected": len(sources), "files_scanned": scanned, "skipped_files": skipped,
+                          "not_c_sources": not_c, "matched_count": len(uniq), "setters": uniq, "overwrite_suspected": differs}, indent=1)); return code
+    print(f"status: {status}; scanned {scanned} of {len(sources)} .c files; {len(uniq)} rows")
+    print(LIMITS)
+    for s in skipped:
+        print(f"skipped {s}")
+    if not_c:
+        print(f"not scanned (not .c): {', '.join(not_c[:8])}{' ...' if len(not_c) > 8 else ''}")
     for r in uniq:
         v = f"  => {r['value']}" if r["value"] is not None else ""
         print(f"{('[' + r['fact'] + '] ') if r['fact'] else ''}{r['kind']:6} {r['name']}  {r['function'] or 'file scope'}()  {Path(r['file']).name}:{r['line']}:  {r['text']}{v}")
@@ -239,7 +276,7 @@ def main(argv=None) -> int:
     if differs:
         print("OVERWRITE?: matching setters carry different constants (see => values). Whether two of them reach the same register is for you to establish: "
               "find the driver call that applies each struct/handle (symbol_uses.py) and the order (call_chain.py / when_runs.py).")
-    return 0
+    return code
 
 
 if __name__ == "__main__":

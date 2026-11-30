@@ -568,6 +568,26 @@ def show_equations(ids):
         print(text)
 
 
+def hardware_context(project, build, requests) -> list[str]:
+    """compare_context.py's block for the requested source lines; an extra, so a failure says so and never hides the lines."""
+    code = []
+    for text in requests:
+        parsed = parse_cite(text)
+        if not parsed:
+            continue
+        rel, first, last = parsed[0], parsed[1], parsed[2] if len(parsed) > 2 and parsed[2] else parsed[1]
+        path = Path(rel) if os.path.isabs(rel) else project / rel
+        if path.is_file():
+            code.append("\n".join(path.read_text(errors="replace").splitlines()[int(first) - 1:int(last)]))
+    if not code:
+        return []
+    try:
+        import compare_context
+        return compare_context.block(project, build, "\n".join(code))
+    except (Exception, SystemExit) as e:
+        return [f"HARDWARE CONTEXT not established ({str(e)[:120]}): do not state a compare-to-output relation from these lines"]
+
+
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     global SHOW_COMMENTS
@@ -601,9 +621,14 @@ def main(argv=None):
     to_ledger(project, f"{facts['name']} ({compiler})", [x for x in run_argv if x != "--json"], cites)
     facts_log.record("firmware_facts", run_argv, data)
     sizes = array_sizes(project, facts["name"], [x for x in run_argv if x != "--json"], cites)
+    context = hardware_context(project, facts["name"], args[1:])
+    if context:
+        data["hardware_context"] = context
     if as_json:
         print(json.dumps(data, indent=1))
     else:
+        for line in context:
+            print(line)
         print(render(project, facts, why, family, compiler, cites))
         for line in sizes:
             print(line)
