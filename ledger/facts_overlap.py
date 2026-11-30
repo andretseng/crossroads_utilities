@@ -27,14 +27,6 @@ def main(argv=None):
     for tool in sorted({k[0] for k in sa | sb}):
         ta, tb = {k for k in sa if k[0] == tool}, {k for k in sb if k[0] == tool}
         print(f"  {tool:15} A {len(ta):4}  B {len(tb):4}  both {len(ta & tb):4}")
-    # what matters for the answer: facts that a claim of either run rests on
-    def used(d):
-        facts = {f["id"]: f for f in ledger._read(Path(d), ledger.FACTS)}
-        ids = {b for c in ledger.live_claims(Path(d)) for b in c["basis"]}
-        return {(f["tool"], f["kind"], f["subject"], os.path.basename(f["cite"]["file"]), f["cite"]["first"], json.dumps(f["value"], sort_keys=True))
-                for i, f in facts.items() if i in ids}
-    ua, ub = used(a), used(b)
-    print(f"cited by claims: A {len(ua)}, B {len(ub)}, both {len(ua & ub)}, Jaccard {len(ua & ub) / max(1, len(ua | ub)):.2f}")
     return 0
 
 

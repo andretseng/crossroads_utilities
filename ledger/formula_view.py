@@ -178,7 +178,7 @@ def peripheral_pointer(project: Path, module: str) -> str:
 
 
 def view(d: Path, cited: set[str] | None = None) -> str:
-    """cited: the facts of one claim (checked while it is written: without the settings of locals); default: every live claim's."""
+    """cited: the facts of one claim (checked while it is written: without the settings of locals); default: every fact."""
     import bit_notes  # noqa: F401
     import c_facts
     import func_actions
@@ -187,7 +187,7 @@ def view(d: Path, cited: set[str] | None = None) -> str:
     by_id = {f["id"]: f for f in facts}
     brief = cited is not None
     if cited is None:
-        cited = {b for c in ledger.live_claims(d) for b in c.get("basis", [])}
+        cited = set(by_id)
     source = next((f for f in facts if f.get("tool") == "firmware_facts" and "--build" in (f.get("argv") or [])), None)
     if not source:
         return ""

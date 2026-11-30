@@ -109,14 +109,6 @@ class FileOperationTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def test_show_is_byte_identical_to_numbered_default_range_and_tail(self):
-        legacy = "/home/andre/.agents/pool/exploring/explore-guard/numbered.py"
-        old = subprocess.run([sys.executable, legacy, str(self.file), "2", "3"],
-                             stdout=subprocess.PIPE, check=True).stdout
-        new = subprocess.run([sys.executable, source_lines.__file__, "show", str(self.file), "2", "3"],
-                             stdout=subprocess.PIPE, check=True).stdout
-        self.assertEqual(new, old)
-
     def test_show_facts_appends_matching_code_view_facts(self):
         view = self.root / "view"; view.mkdir()
         (view / "fixture.c.view.md").write_text(

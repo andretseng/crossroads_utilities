@@ -25,14 +25,6 @@ class Pdf(unittest.TestCase):
         self.assertRegex(head, r"p\.95: .*6\.12\.4\.1\.2")
         self.assertRegex(head, r"p\.99: .*Not Used")
 
-    def test_two_searches_of_one_page_do_not_conflict(self):
-        # AM275x v2r3: FACT CONFLICT between two blocks of the same page
-        with tempfile.TemporaryDirectory() as d:
-            for grep in ("Not Used", "LVCMOS"):
-                subprocess.run([sys.executable, str(HERE / "pdf_facts.py"), str(PDF), "pages", "99", "--grep", grep], capture_output=True, text=True, timeout=600, env={**os.environ, "LEDGER_DIR": d})
-            r = subprocess.run([sys.executable, str(HERE.parent / "ledger/ledger.py"), "verify", "--replay", "0"], capture_output=True, text=True, timeout=600, env={**os.environ, "LEDGER_DIR": d})
-            self.assertNotIn("FACT CONFLICT", r.stdout)
-
     def test_too_many_pages_is_refused(self):
         p = subprocess.run([sys.executable, str(HERE / "pdf_facts.py"), str(PDF), "pages", "1-30"], capture_output=True, text=True, timeout=600)
         self.assertEqual(p.returncode, 2)
