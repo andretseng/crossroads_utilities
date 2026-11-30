@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""overwrite_trace.py PROJECT --build B PROP_REGEX [--json] : every place the code of this build sets a configuration property, so an
+init value and a later runtime overwrite are seen side by side (2026-11-30).
+
+Why: SysConfig writes `.periodValue = 10000` in a generated struct, then `HAL_setupPWMs()` writes `handle->pwmPeriod` (= 1666) into the same
+timer. Reading only the generated init (or only the .syscfg) gives the wrong period. Nobody greps for this; the tool lists all setters.
+
+A "setter" is found by the compiler's AST (macros and #if branches resolved, comments never searched), whose name matches PROP_REGEX (case-insensitive, `re.search`):
+  - init    a struct initializer entry   `.periodValue = 10000`        (field name from the struct declaration)
+  - assign  a member assignment          `cfg.pwmPeriod = EXPR`, `h->pwmPeriod = EXPR`, `reg->PERIOD |= EXPR`
+  - call    a call whose callee matches  `DL_MCPWM_setTimeBasePeriodActive(base, h->pwmPeriod)`
+Each setter shows its function, file:line and value text; the value is evaluated by the compiler (c_eval) when it is a constant at that line.
+Different evaluated values for matching setters are flagged OVERWRITE?: the tool cannot know which two setters reach the same register, so
+read the list with the driver call that applies the struct (call_chain.py / when_runs.py give the order) and decide; it never states a winner.
+Platform-neutral: no vendor API name is built in. Choose PROP_REGEX from the names in the register document or the driver API.
+Every setter is a ledger fact. Standard library only."""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "ledger"))
+
+ASSIGN_OPS = {"=", "|=", "&=", "^=", "<<=", ">>=", "+=", "-="}
+
+
+def _pos(loc: dict, file_lines):
+    """(file, line) of an AST location, preferring the macro invocation site."""
+    loc = loc or {}
+    use = loc.get("expansionLoc") or loc
+    return use.get("file"), use.get("line"), use.get("offset"), use
+
+
+def _text(node: dict, source: str) -> str | None:
+    rng = node.get("range") or {}
+    b, e = rng.get("begin") or {}, rng.get("end") or {}
+    b = b.get("expansionLoc") or b
+    e = e.get("expansionLoc") or e
+    if b.get("offset") is None or e.get("offset") is None:
+        return None
+    # clang offsets are BYTE offsets; `source` is bytes (a Chinese comment before the line shifts a str index)
+    return source[b["offset"]:e["offset"] + (e.get("tokLen") or 0)].decode("utf-8", "replace").strip()
+
+
+def _field_index(ast) -> tuple[dict, dict]:
+    """({record id: [field names]}, {typedef/record id: record id}) from every RecordDecl in the AST."""
+    fields, alias = {}, {}
+
+    def walk(n):
+        if isinstance(n, dict):
+            k = n.get("kind")
+            if k == "RecordDecl" and n.get("completeDefinition"):
+                fields[n["id"]] = [c.get("name") for c in n.get("inner", []) or [] if c.get("kind") == "FieldDecl"]
+            if k == "TypedefDecl":
+                def find(x):
+                    if isinstance(x, dict):
+                        if x.get("ownedTagDecl"):
+                            return x["ownedTagDecl"]["id"]
+                        if x.get("kind") == "RecordType" and x.get("decl"):
+                            return x["decl"]["id"]
+                        for v in x.values():
+                            r = find(v)
+                            if r:
+                                return r
+                    elif isinstance(x, list):
+                        for v in x:
+                            r = find(v)
+                            if r:
+                                return r
+                alias[n["id"]] = find(n.get("inner"))
+            for v in n.values():
+                walk(v)
+        elif isinstance(n, list):
+            for v in n:
+                walk(v)
+    walk(ast)
+    return fields, alias
+
+
+def writers_in(ast, prop_re: str, this_file: str, source_of=None):
+    """[{kind, name, function, file, line, text}] for setters whose name matches prop_re. `source_of(file)` -> source text (default: read it)."""
+    rx = re.compile(prop_re, re.I)
+    fields, alias = _field_index(ast)
+    out, cache = [], {}
+
+    def source(file):
+        if file not in cache:
+            try:
+                cache[file] = source_of(file) if source_of else Path(file).read_bytes()
+            except OSError:
+                cache[file] = b""
+        return cache[file]
+
+    state = {"last": this_file}
+
+    def line_of(file, use):
+        if use.get("line") is not None:
+            return use["line"]
+        if use.get("offset") is not None and file:
+            return source(file)[:use["offset"]].count(b"\n") + 1
+        return None
+
+    def add(kind, name, fn, node_file, begin_node, text):
+        file, _line, _off, use = _pos(((begin_node.get("range") or {}).get("begin")), None)
+        file = file or node_file
+        line = line_of(file, use)
+        if line is not None:
+            out.append({"kind": kind, "name": name, "function": fn, "file": str(Path(file).resolve()) if Path(file).exists() else file, "line": line, "text": text})
+
+    def walk(n, fn, parent_file):
+        if not isinstance(n, dict):
+            return
+        begin = (n.get("range") or {}).get("begin") or {}
+        loc = n.get("loc") or {}
+        explicit = loc.get("file") or begin.get("file") or (begin.get("expansionLoc") or {}).get("file")
+        node_file = explicit or state["last"] or parent_file
+        if explicit:
+            state["last"] = explicit
+        if n.get("kind") == "FunctionDecl" and n.get("name") and any(x.get("kind") == "CompoundStmt" for x in n.get("inner", []) or []):
+            fn = n["name"]
+        kind = n.get("kind")
+        inner = n.get("inner", []) or []
+        if kind in ("BinaryOperator", "CompoundAssignOperator") and n.get("opcode") in ASSIGN_OPS and len(inner) == 2:
+            lhs = inner[0]
+            while lhs.get("kind") in ("ImplicitCastExpr", "ParenExpr") and lhs.get("inner"):
+                lhs = lhs["inner"][0]
+            if lhs.get("kind") == "MemberExpr" and rx.search(lhs.get("name") or ""):
+                f = node_file if not (begin.get("expansionLoc") or begin).get("file") else (begin.get("expansionLoc") or begin)["file"]
+                text = _text(inner[1], source(f)) or ""
+                add("assign", lhs["name"], fn, node_file, n, f"{n['opcode']} {text}")
+        elif kind == "CallExpr" and inner:
+            callee = inner[0]
+            while callee.get("kind") in ("ImplicitCastExpr", "ParenExpr") and callee.get("inner"):
+                callee = callee["inner"][0]
+            nm = (callee.get("referencedDecl") or {}).get("name") if callee.get("kind") == "DeclRefExpr" else None
+            if nm and rx.search(nm):
+                f = (begin.get("expansionLoc") or begin).get("file") or node_file
+                args = ", ".join(filter(None, (_text(a, source(f)) for a in inner[1:])))
+                add("call", nm, fn, node_file, n, args)
+        elif kind == "InitListExpr":
+            t = n.get("type") or {}
+            rid = alias.get(t.get("typeAliasDeclId")) or None
+            names = fields.get(rid) if rid else None
+            if names:
+                for i, item in enumerate(inner):
+                    if i < len(names) and names[i] and rx.search(names[i]) and item.get("kind") != "ImplicitValueInitExpr":
+                        f = ((item.get("range") or {}).get("begin") or {}).get("file") or node_file
+                        add("init", names[i], fn, node_file, item, _text(item, source(f)) or "")
+        for c in inner:
+            walk(c, fn, node_file)
+
+    for n in ast:
+        walk(n, None, None)
+    return out
+
+
+def flag_values(rows: list[dict]) -> bool:
+    """True when matching setters carry two or more different evaluated constants."""
+    vals = {r["value"] for r in rows if r.get("value") is not None}
+    return len(vals) > 1
+
+
+def _eval(project: Path, build: str, file: str, line: int, expr: str):
+    """Compiler value of `expr` as seen at file:line, or None."""
+    try:
+        rel = Path(file).resolve().relative_to(project).as_posix()
+    except ValueError:
+        rel = file
+    p = subprocess.run([sys.executable, str(HERE / "c_eval.py"), str(project), "--build", build, "--at", f"{rel}:{line}", expr, "--json"],
+                       capture_output=True, text=True, timeout=300)
+    if p.returncode != 0:
+        return None
+    try:
+        r = json.loads(p.stdout)["results"][0]
+        return r.get("value")
+    except (ValueError, KeyError, IndexError):
+        return None
+
+
+def main(argv=None) -> int:
+    import c_facts, call_chain, ledger, platforms, project_facts
+    ap = argparse.ArgumentParser(prog="overwrite_trace.py")
+    ap.add_argument("project"); ap.add_argument("--build", required=True); ap.add_argument("prop_regex")
+    ap.add_argument("--json", action="store_true"); ap.add_argument("--no-eval", action="store_true", help="skip the compiler evaluation of values")
+    a = ap.parse_args(sys.argv[1:] if argv is None else argv)
+    argv_rec = sys.argv[1:] if argv is None else list(argv)
+    me = str(Path(__file__).resolve())
+    project = Path(a.project).expanduser().resolve()
+    try:
+        builddir, _ = c_facts.resolve_build(project_facts, project, a.build)
+    except Exception as e:
+        print(f"overwrite_trace: {e}", file=sys.stderr); return 2
+    sources = [s for s in call_chain.build_sources(project, builddir) if s.suffix == ".c" and s != project]
+    if not sources:
+        print("overwrite_trace: no .c sources found for this build (it was never built?)", file=sys.stderr); return 2
+    rows, scanned = [], 0
+    for src in sources:
+        try:
+            rel = src.relative_to(project).as_posix()
+        except ValueError:
+            rel = str(src)
+        try:
+            comp, flags = project_facts.compile_command(project, a.build, source=rel if not rel.startswith("/") else src.name)
+            ac, af, _backend = platforms.ast_compiler(comp, flags)
+            ast = c_facts._parse_concatenated_json(c_facts.run_ast_dump(ac, af, str(src), "", builddir))
+        except Exception as e:
+            print(f"overwrite_trace: skipped {src.name}: {str(e)[:120]}", file=sys.stderr); continue
+        scanned += 1
+        rows.extend(writers_in(ast, a.prop_regex, str(src)))
+    uniq, keys = [], set()
+    for r in sorted(rows, key=lambda x: (x["file"], x["line"], x["name"], x["kind"])):
+        k = (r["file"], r["line"], r["name"], r["kind"], r["text"])
+        if k not in keys:
+            keys.add(k); uniq.append(r)
+    for r in uniq:
+        r["value"] = None
+        if not a.no_eval and r["kind"] in ("init", "assign"):
+            expr = r["text"].split(" ", 1)[1] if r["kind"] == "assign" and " " in r["text"] else r["text"]
+            r["value"] = _eval(project, a.build, r["file"], r["line"], expr) if expr else None
+        where = f"{Path(r['file']).name}:{r['line']}"
+        r["fact"] = ledger.record_fact("overwrite_trace", argv_rec, "derived", r["file"], r["line"], r["line"], f"setter of {r['name']}",
+                                       f"{r['kind']} {r['name']} in {r['function'] or 'file scope'}() {where}: {r['text']}" + (f" = {r['value']}" if r["value"] is not None else ""),
+                                       text=f"{r['kind']} setter of {r['name']} in {r['function'] or 'file scope'}() at {where}: {r['text']}" + (f" (value {r['value']})" if r["value"] is not None else ""),
+                                       name=f"{r['function']}()" if r["function"] else "", build=a.build, tool_path=me)
+    differs = flag_values(uniq)
+    if a.json:
+        print(json.dumps({"setters": uniq, "overwrite_suspected": differs, "files_scanned": scanned}, indent=1)); return 0
+    for r in uniq:
+        v = f"  => {r['value']}" if r["value"] is not None else ""
+        print(f"{('[' + r['fact'] + '] ') if r['fact'] else ''}{r['kind']:6} {r['name']}  {r['function'] or 'file scope'}()  {Path(r['file']).name}:{r['line']}:  {r['text']}{v}")
+    if not uniq:
+        print(f"no compiled setter matching /{a.prop_regex}/ in {scanned} source files; try a broader regex or the register-level name")
+    if differs:
+        print("OVERWRITE?: matching setters carry different constants (see => values). Whether two of them reach the same register is for you to establish: "
+              "find the driver call that applies each struct/handle (symbol_uses.py) and the order (call_chain.py / when_runs.py).")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

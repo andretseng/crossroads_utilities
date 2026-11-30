@@ -551,6 +551,23 @@ def array_sizes(project, build, argv, cites) -> list[str]:
     return out
 
 
+def show_equations(ids):
+    """The program's equations for the lines just read (formula_view.card); silent for a long range, a replay, or when it cannot read the build."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "ledger"))
+    import ledger
+    folder = ledger.folder()
+    ids = {i for i in ids if i}
+    if folder is None or not ids or len(ids) > 80 or "ledger_replay_" in str(folder):
+        return
+    try:
+        import formula_view
+        text = formula_view.card(folder, ids)
+    except (Exception, SystemExit):                      # an extra: the lines above are already printed
+        return
+    if text:
+        print(text)
+
+
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     global SHOW_COMMENTS
@@ -590,6 +607,7 @@ def main(argv=None):
         print(render(project, facts, why, family, compiler, cites))
         for line in sizes:
             print(line)
+        show_equations([f.get("fact") for c in cites for f in c.get("lines", [])])
     return 2 if any(c["error"] for c in cites) else 0
 
 

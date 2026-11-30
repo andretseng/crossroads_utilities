@@ -30,27 +30,45 @@ def code_of(line: str) -> str:
     return re.sub(r"/\*.*?\*/", "", re.sub(r"//.*", "", line)).strip()
 
 
-def uses_in(ast, text: str, names: set, this_file: str):
-    """[(symbol, function, line)] of every reference to one of `names` located in this_file."""
-    off2line = c_facts._make_offset_to_line(text)
+def uses_in(ast, names: set, this_file: str):
+    """[(symbol, function, file, line)] for compiled references to `names`."""
     out = []
+    last_file = this_file
+    line_maps = {}
 
-    def walk(n, fn):
+    def walk(n, fn, parent_file):
+        nonlocal last_file
         if isinstance(n, dict):
+            begin = (n.get("range") or {}).get("begin") or {}
+            loc = n.get("loc") or {}
+            # Clang omits a repeated file in AST locations. A header's later
+            # references must keep that header, not inherit the including .c.
+            explicit_file = loc.get("file") or begin.get("file") or (begin.get("expansionLoc") or {}).get("file")
+            node_file = explicit_file or last_file or parent_file
+            if explicit_file:
+                last_file = explicit_file
             if n.get("kind") == "FunctionDecl" and n.get("name") and any(x.get("kind") == "CompoundStmt" for x in n.get("inner", []) or []):
                 fn = n["name"]
-            if n.get("kind") == "DeclRefExpr":
-                nm = (n.get("referencedDecl") or {}).get("name")
+            if n.get("kind") in ("DeclRefExpr", "MemberExpr"):
+                nm = ((n.get("referencedDecl") or {}).get("name")
+                      if n.get("kind") == "DeclRefExpr" else n.get("name"))
                 if nm in names:
-                    b = (n.get("range") or {}).get("begin") or {}
-                    loc = b.get("expansionLoc") or b                  # a use inside a macro is at the place the macro is written
-                    f = loc.get("file")
-                    if loc.get("offset") is not None and (f is None or Path(f).resolve() == Path(this_file).resolve()):
-                        out.append((nm, fn, off2line(loc["offset"])))
+                    use_loc = begin.get("expansionLoc") or begin  # macro use: invocation site
+                    file = Path(use_loc.get("file") or begin.get("file") or node_file).resolve()
+                    if use_loc.get("line") is not None:
+                        line = use_loc["line"]
+                    elif use_loc.get("offset") is not None and file.is_file():
+                        if file not in line_maps:
+                            line_maps[file] = c_facts._make_offset_to_line(file.read_text(errors="replace"))
+                        line = line_maps[file](use_loc["offset"])
+                    else:
+                        line = None
+                    if line is not None:
+                        out.append((nm, fn, str(file), line))
             for c in n.get("inner", []) or []:
-                walk(c, fn)
+                walk(c, fn, node_file)
     for n in ast:
-        walk(n, None)
+        walk(n, None, None)
     return out
 
 
@@ -82,10 +100,9 @@ def main(argv=None) -> int:
         except Exception as e:
             print(f"symbol_uses: skipped {src.name}: {str(e)[:120]}", file=sys.stderr); continue
         scanned += 1
-        text = src.read_text(errors="replace")
-        lines = text.splitlines()
-        for nm, fn, ln in uses_in(ast, text, names, str(src)):
-            found.append({"symbol": nm, "function": fn, "file": str(src), "line": ln, "code": code_of(lines[ln - 1]) if 1 <= ln <= len(lines) else ""})
+        for nm, fn, file, ln in uses_in(ast, names, str(src)):
+            lines = Path(file).read_text(errors="replace").splitlines()
+            found.append({"symbol": nm, "function": fn, "file": file, "line": ln, "code": code_of(lines[ln - 1]) if 1 <= ln <= len(lines) else ""})
     uniq, keys = [], set()
     for u in sorted(found, key=lambda x: (x["symbol"], x["file"], x["line"])):
         k = (u["symbol"], u["file"], u["line"])

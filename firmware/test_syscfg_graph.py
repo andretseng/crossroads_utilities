@@ -33,6 +33,8 @@ class Graph(unittest.TestCase):
     def test_settings_of_an_instance_and_unknown_node(self):
         p = run("settings", "PWMXBAR3")
         self.assertEqual(p.returncode, 0, p.stderr); self.assertIn("invertMode    = true", p.stdout)
+        p2 = run("settings", "PWM4")
+        self.assertEqual(p2.returncode, 0, p2.stderr); self.assertIn("ti_sdk_dl_config.c:", p2.stdout)
         q = run("path", "PA30", "NOSUCHNODE")
         self.assertEqual(q.returncode, 2); self.assertIn("no node", q.stderr)
 

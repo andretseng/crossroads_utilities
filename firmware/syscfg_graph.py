@@ -400,13 +400,36 @@ def main(argv=None) -> int:
         if not var:
             print(f"syscfg_graph: no SysConfig instance named {name!r} (tried {sorted(want)}) in {cfg.name}", file=sys.stderr); return 2
         lines = []
+        inst_name = None
         for i, l in enumerate(rows, 1):
             if re.match(rf"^\s*{re.escape(var)}[.\[]", l) and "=" in l:
+                if inst_name is None:
+                    mn = re.match(rf'^\s*{re.escape(var)}\.\$name\s*=\s*"([^"]+)"', l)
+                    if mn:
+                        inst_name = mn.group(1)
                 fid = ledger.record_fact("syscfg_graph", argv_rec, "config", str(cfg), i, i, l.split("=")[0].strip(), l.split("=", 1)[1].strip().rstrip(";"),
                                          text=l.strip(), name=var, build=a.build, tool_path=me)
                 lines.append(f"{('[' + fid + '] ') if fid else ''}{cfg.name}:{i}: {l.strip()}")
         result.update(instance=var, file=str(cfg))
         lines.insert(0, f"instance {var} ({', '.join(sorted(want))}) in {cfg.name}")
+        gen_files = sorted((project / a.build).rglob("ti_*_config.c"))
+        if gen_files:
+            gf = gen_files[0]
+            rel = gf.relative_to(project) if gf.is_relative_to(project) else gf
+            hit_lines = []
+            if inst_name:
+                pat = re.compile(rf"^\s*(?:static\b|SYSCONFIG_WEAK\b|void\b).*\b(?:g|SYSCFG_DL_){re.escape(inst_name)}(?:_|\b)")
+                grows = gf.read_text(errors="replace").splitlines()
+                for gi, gl in enumerate(grows, 1):
+                    if pat.search(gl):
+                        hit_lines.append(gi)
+            if hit_lines:
+                first_l, last_l = hit_lines[0], min(len(grows), hit_lines[-1] + 25)
+                result["generated"] = {"file": str(gf), "first": first_l, "last": last_l}
+                lines.append(f"# note: .syscfg stores non-default overrides only; resolved defaults are in {rel}:{first_l}-{last_l} (inspect with firmware_facts.py)")
+            else:
+                result["generated"] = {"file": str(gf)}
+                lines.append(f"# note: .syscfg stores non-default overrides only; check {rel} with firmware_facts.py for resolved defaults")
     else:
         lines = [f"{k}: {v}" for k, v in sorted(nodes.items())]
     if a.json:

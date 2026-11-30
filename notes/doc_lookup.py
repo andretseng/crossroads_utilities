@@ -4,10 +4,8 @@
 IDENT is what the code writes: an SDK field/value macro (GPTIMER_CTRCTL_REPEAT_REPEAT_1, CSL_EPWM_TBCTL_CTRMODE_MASK),
 a register path (TIMG4->COUNTERREGS.CTRCTL), REG.FIELD (CTRCTL.REPEAT) or a register name (CCPD).
 The build's own macro dump (the source's compile command, -dM / --preproc_macros) splits it into register and field
-and gives the field's bit range. Then it returns, as ledger facts of kind `doc` (spec_ledger.md §4.2 rule 5):
-  1. vault notes of this chip (專業領域/<chip>/*.md), lines that name REG.FIELD, else REG — match "name";
-  2. the SDK header's own description of the field (the comment on its _MASK define) — source "sdk-header", ranked
-     below the vault (user 2026-11-24).
+and gives the field's bit range. Vault notes of this chip (專業領域/<chip>/*.md) are printed as
+knowledge, not evidence. SDK header descriptions and indexed TRM/datasheet lines remain ledger facts of kind `doc`.
 Register-address matching against TRM / Register Addendum tables comes with the PDF converter (later).
 Never infers: a line is returned as written. Output `[F12] <source>: file:line: text`. Standard library only.
 """
@@ -255,8 +253,10 @@ def main(argv=None) -> int:
         mask = defs.get(s["macro"] + "_MASK", defs.get(s["macro"] + "_M", "")) if s["macro"] else ""
         b = bits(mask)
         print(f"== {ident}: register {reg}" + (f", field {s['field']} {b}" if s["field"] else "") + f" (chip notes: {', '.join(d.name for d in dirs) or 'none'})")
+        found_doc = False
         for doc, meta, regs in docs:                  # the register document, by name (no base address in the identifier)
             for r, f in index_by_name(regs, s["register"], s["field"]):
+                found_doc = True
                 subj = r["register"] + (f".{f['name']}" if f else "")
                 text = (f"{subj} [{f['bits']}] {f['type']} reset {f['reset']}: {f['description']}" if f
                         else f"{r['register']} (offset {hex(r['offset'])}, reset {r['reset']}h): {r['description']}")
@@ -265,9 +265,7 @@ def main(argv=None) -> int:
                 print(f"{'[' + fid + '] ' if fid else ''}{doc} p.{r['page']}: {text[:220]}")
         hits = vault_lines(dirs, s["register"], s["field"])
         for note, n, text, subj in hits:
-            fid = ledger.record_fact("doc_lookup", args, "doc", str(note), n, n, subj, text, text=text, name=subj,
-                                     tool_path=me, extra={"source": "vault", "match": "name", "bits": b})
-            print(f"{'[' + fid + '] ' if fid else ''}vault: {note.name}:{n}: {text}")
+            print(f"vault (knowledge, not evidence): {note.name}:{n}: {text}")
         if s["macro"]:
             h = header_description(s["macro"], incs)
             if h:
@@ -275,11 +273,8 @@ def main(argv=None) -> int:
                 fid = ledger.record_fact("doc_lookup", args, "doc", h[0], h[1], h[1], subject, desc or h[2], text=h[2], name=subject,
                                          tool_path=me, extra={"source": "sdk-header", "match": "address", "bits": b})
                 print(f"{'[' + fid + '] ' if fid else ''}sdk-header {b}: {os.path.basename(h[0])}:{h[1]}: {desc or h[2]}")
-        if not hits and not s["macro"]:
-            fid = ledger.record_fact("doc_lookup", args, "absent", "", 0, 0, subject, "",
-                                     text=f"no vault note of {', '.join(d.name for d in dirs) or 'this chip'} names {subject}",
-                                     tool_path=me, extra={"pattern": subject, "roots": [str(d) for d in dirs]})
-            print(f"{'[' + fid + '] ' if fid else ''}absent: no document line names {subject}: the claim is --inference, or read the TRM / Register Addendum")
+        if not found_doc and not hits and not s["macro"]:
+            print(f"absent: no document line names {subject} (vault knowledge is not evidence); check the TRM / Register Addendum")
             rc = 1
     return rc
 

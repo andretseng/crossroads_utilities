@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -199,6 +200,7 @@ class Claims(unittest.TestCase):
         import ledger
         code, out = self.claim("--text", "probably the bit takes 999 ticks", "--inference", "--basis", self.f1)
         self.assertEqual(code, 1); self.assertIn("999", out)                # --inference does not let an unknown number through
+        self.assertEqual(self.claim("--text", "probably the 3 legs add up, with 1 per unit", "--inference", "--basis", self.f1)[0], 0)
         nc = ledger.record_fact("firmware_facts", ["p", "x.c:3"], "line", str(self.src), 3, 3, "load = 832;", "load = 832;",
                                 text="NOT compiled: load = 832;", name="f()")
         code, out = self.claim("--text", "load is 832 in this build", "--basis", nc)
@@ -249,6 +251,16 @@ class Claims(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("UNKNOWN ID F99", out)
         self.assertIn("999 is in no fact or claim", out)
+        empty = self.d / "empty.md"; empty.write_text("   \n")
+        code, out = run(self.d, TOOL, "check-answer", empty)
+        self.assertEqual(code, 1)
+        self.assertIn("EMPTY answer file", out)
+
+    def test_check_answer_facts_only_without_claims(self):
+        ans = self.d / "facts_only.md"; ans.write_text("a is 16 [F1]; HALF is 417 [F2].\n")
+        code, out = run(self.d, TOOL, "check-answer", ans)
+        self.assertEqual(code, 0, out)
+        self.assertIn("findings=0", out)
 
     def test_cite_is_stable(self):
         self.assertEqual(run(self.d, TOOL, "cite", self.f1)[1].strip(), "x.c: init()")
@@ -331,9 +343,12 @@ class DocLookup(unittest.TestCase):
         self.assertIn("whether the counter continues to advance following a zero event", out)   # the whole SDK comment
         self.assertIn("CCPD", out)
         self.assertIn("absent: no document line names NO_SUCH_REGISTER_XYZ", out)
+        self.assertIn("vault (knowledge, not evidence):", out)
         self.assertEqual(code, 1)
         kinds = {(f["kind"], f.get("source", "")) for f in facts(d)}
-        self.assertTrue({("doc", "vault"), ("doc", "sdk-header"), ("absent", "")} <= kinds, kinds)
+        self.assertIn(("doc", "sdk-header"), kinds)
+        self.assertNotIn(("doc", "vault"), kinds)
+        self.assertNotIn(("absent", ""), kinds)
 
 
 @unittest.skipUnless((BOOT / "Release_TIMER/makefile").is_file() and (Path.home() / ".local/share/register_index/sprujf2a.jsonl").is_file(),
@@ -894,6 +909,94 @@ class GapScope(unittest.TestCase):
         facts = {"F1": {"id": "F1", "subject": "reply delay", "value": "30.0 us", "kind": "derived", "cite": {"file": "", "first": 0}, "text": "reply delay 30.0 us", "tool": "x"}}
         self.assertTrue(any("says nothing" in p for p in ledger.check_claim("reply delay = reply delay", ["F1"], False, facts, {}, None)))
         self.assertFalse(any("says nothing" in p for p in ledger.check_claim("reply delay = 30.0 us", ["F1"], False, facts, {}, None)))
+
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ledger  # noqa: E402
+
+
+class FormulaView(unittest.TestCase):
+    def test_the_function_above_a_line_also_when_its_header_is_split_or_decorated(self):
+        import formula_view
+        src = Path(tempfile.mkdtemp()) / "h.h"
+        src.write_text("static inline void\nEPWM_set(uint32_t base)\n{\n    x = 1;\n}\n__attribute__((always_inline)) static inline void HAL_read(\n    int *p)\n{\n    *p = 2;\n}\n")
+        self.assertEqual((formula_view.enclosing(str(src), 4), formula_view.enclosing(str(src), 9)), ("EPWM_set", "HAL_read"))
+
+    def test_reader_equation_follows_member_address_alias_and_points_to_configuration(self):
+        import c_facts
+        import formula_view
+        import doc_lookup
+        import func_actions
+        compiler = Path.home() / "ti/ti_cgt_arm_llvm_4.0.4.LTS/bin/tiarmclang"
+        if not compiler.is_file():
+            self.skipTest("tiarmclang missing")
+        root = Path(tempfile.mkdtemp())
+        project = root / "genericx_demo"
+        project.mkdir()
+        src = project / "sample.c"
+        code = """typedef struct { int sample; } Value;
+typedef struct { Value channel; Value other; } Output;
+typedef struct { Value *alias; Output output; int estimate; int compare; } Object;
+extern void DL_TIMER_setCompare(int base, int value);
+void connect(Object *o) { o->alias = &o->output.channel; }
+void estimate(Object *o) { o->estimate = o->alias->sample + 1; }
+void consume(Output *p, Object *o) { o->compare = p->channel.sample * 2; DL_TIMER_setCompare(0, o->compare); }
+void unrelated(Output *p, Object *o) { o->compare = p->other.sample * 3; }
+"""
+        src.write_text(code)
+        (project / "board.syscfg").write_text("const timer1 = timer.addInstance();\ntimer1.period = 100;\n")
+        vault = root / "vault"
+        note_dir = vault / "專業領域" / "GENERICx"
+        note_dir.mkdir(parents=True)
+        note = note_dir / "TIMER module.md"
+        note.write_text("unverified module note\n")
+        functions = {}
+        for name in ("estimate", "consume", "unrelated"):
+            ast = c_facts._parse_concatenated_json(c_facts.run_ast_dump(str(compiler), [], str(src), name, project))
+            functions[name] = next(n for n in ast if n.get("kind") == "FunctionDecl" and n.get("name") == name)
+        fact = {"id": "F1", "tool": "firmware_facts", "argv": [str(project), "--build", "Debug", "sample.c:6"],
+                "cwd": str(project), "cite": {"file": str(src), "first": 6},
+                "value": "o->estimate = o->alias->sample + 1"}
+        def definition(_project, _build, _path, name):
+            return functions[name], str(src), code
+        with (unittest.mock.patch.object(formula_view, "compiled_files", return_value=[src]),
+              unittest.mock.patch.object(formula_view, "writers", return_value={}),
+              unittest.mock.patch.object(func_actions, "definition", side_effect=definition),
+              unittest.mock.patch.object(func_actions, "type_sizes", return_value={"INT": 32}),
+              unittest.mock.patch.object(formula_view.ledger, "_read", return_value=[fact]),
+              unittest.mock.patch.object(formula_view.ledger, "address_calls", return_value={}),
+              unittest.mock.patch.object(doc_lookup, "VAULT", vault)):
+            self.assertEqual(formula_view.address_aliases([src])["alias"], "channel")
+            shown = formula_view.view(root, {"F1"})
+            self.assertIn("consume()", shown)
+            self.assertNotIn("unrelated()", shown)
+            self.assertIn("reads a value used above", shown)
+            self.assertIn("p->channel.sample", shown)
+            self.assertIn("knowledge, not evidence: read it: TIMER", shown)
+            self.assertIn("board.syscfg:1-2", shown)
+            self.assertIn(str(note), shown)
+            card = formula_view.card(root, {"F1"})
+            self.assertIn("consume()", card)
+            self.assertIn("knowledge, not evidence: read it: TIMER", card)
+
+
+class ThinHarness(unittest.TestCase):
+    """2026-11-28: holds and number matching on small numbers cost claims and led the model to cite unrelated facts (Idc_A v2r55, v2r57)."""
+
+    def test_an_imperative_english_question_has_one_part_per_request(self):
+        import coverage
+        parts = coverage.question_parts("check how Idc_A works, detail the scheme and explain its theory and math formula")
+        self.assertEqual(parts[1:], ["detail the scheme", "explain its theory and math formula"])
+        self.assertEqual(coverage.question_parts("Check the code and the datasheet."), [])
+
+    def test_the_card_shows_each_equation_once(self):
+        import formula_view
+        d = Path(tempfile.mkdtemp())
+        shown = "## Equations\n\n### read()  (h.h)\n- line 74  I[0] = (raw - off[0]) * sf"
+        with unittest.mock.patch.object(formula_view, "view", return_value=shown):
+            self.assertIn("I[0] = (raw - off[0]) * sf", formula_view.card(d, {"F1"}))
+            self.assertEqual(formula_view.card(d, {"F1"}), "")
 
 
 if __name__ == "__main__":

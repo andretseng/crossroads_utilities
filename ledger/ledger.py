@@ -103,6 +103,22 @@ def _append(d: Path, name: str, prefix: str, record: dict) -> str:
     return record["id"]
 
 
+def update_claim(d: Path, claim_id: str, changes: dict) -> bool:
+    """Update one claim record in place; false when the claim does not exist."""
+    with open(d / ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        rows = _read_raw(d, CLAIMS)
+        changed = False
+        for row in rows:
+            if row.get("id") == claim_id:
+                row.update(changes)
+                changed = True
+        if not changed:
+            return False
+        (d / CLAIMS).write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+    return True
+
+
 def _event(d: Path, text: str) -> None:
     with open(d / EVENTS, "a", encoding="utf-8") as f:
         f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {text}\n")
@@ -128,7 +144,7 @@ def _remind_claims(d: Path) -> None:
     except OSError:
         return
     if n % REMIND_EVERY == 0:
-        print(f"NOTE: {n} facts since your last claim. Record what you have confirmed now: ledger.py claim --text \"...\" --basis F..", file=sys.stderr)
+        print(f"NOTE: {n} facts since your last claim (optional: ledger.py claim --text \"...\" --basis F.., or write /tmp/answer.md and run ledger.py check-answer).", file=sys.stderr)
 
 
 def record_fact(tool: str, argv: list[str], kind: str, file: str, first: int, last: int, subject: str, value,
@@ -210,9 +226,14 @@ def same_any(alts, pool) -> bool:
     return any(value_check.same(a, pool) or (isinstance(a, float) and a.is_integer() and int(a) in pool) for a in alts)
 
 
+def replaces_ids(c: dict) -> list[str]:
+    r = c.get("replaces") or ""
+    return [x.strip() for x in r.split(",") if x.strip()] if isinstance(r, str) else [x.strip() for x in r if isinstance(x, str) and x.strip()]
+
+
 def live_claims(d: Path) -> list[dict]:
     claims = _read(d, CLAIMS)
-    replaced = {c["replaces"] for c in claims if c.get("replaces")}
+    replaced = {rid for c in claims for rid in replaces_ids(c)}
     return [c for c in claims if c["id"] not in replaced]
 
 
@@ -378,8 +399,10 @@ def check_claim(text: str, basis: list[str], inference: bool, facts: dict, claim
         problems.append(f"basis {', '.join(unknown)} is not a fact of this ledger (facts are F1..F{len(facts)}): cite the id a tool printed")
     if not basis and not inference:
         problems.append("a claim needs --basis F.. (the facts it rests on), or --inference when it is your own reasoning beyond the facts")
-    if replaces and replaces not in claims:
-        problems.append(f"--replaces {replaces}: no such claim")
+    if replaces:
+        bad_replaces = [r for r in replaces.split(",") if r.strip() not in claims]
+        if bad_replaces:
+            problems.append(f"--replaces {','.join(bad_replaces)}: no such claim")
     if unknown:
         return problems
     used = [facts[b] for b in basis]
@@ -390,11 +413,14 @@ def check_claim(text: str, basis: list[str], inference: bool, facts: dict, claim
         ids = [fid for fid, f in facts.items() if test(f)][:4]
         return (f"add {', '.join(ids)} to --basis, or write the value by reference: {{{ids[0]}.value}} / {{{ids[0]}.subject}}"
                 if ids else "no fact has it yet: run the tool that gives it")
+    # 0 and 1 are everywhere, and a small number in an inference ("the three legs", "1 pu") is not a measured value. Asking for "a fact that holds 1" made the model cite unrelated
+    # torque lines and write them into the answer as a cross check (Idc_A v2r55 2026-11-27)
     for _, prose in value_check.prose(text):
         for raw, v, alts in numbers_in(prose):
-            if not same_any(alts, pool):
+            small = isinstance(v, (int, float)) and abs(v) <= 16
+            if raw.strip() not in ("0", "1") and not (inference and small) and not same_any(alts, pool):
                 problems.append(f"the number {raw} is in none of {', '.join(basis) or 'the basis'}: "
-                                + holders(lambda f, v=v: value_check.same(v, _fact_numbers(f)))
+                                + ("cite the fact that really says it, or leave the number out" if small else holders(lambda f, v=v: value_check.same(v, _fact_numbers(f))))
                                 + " (c_eval --at for arithmetic)")
     words = " ".join(_fact_words(f) for f in used)
     missing = sorted({n for n in names_in(text) if re.sub(r"\(\)$", "", n) not in words})
@@ -638,11 +664,11 @@ def command_claims(command: str) -> list[dict]:
     for i, w in enumerate(words):
         if w != "claim" or not i or not words[i - 1].endswith(("ledger.py", "$L", "$LG", "$PY")):
             continue
-        c = {"part": "", "steps": "", "inference": False}
+        c = {"part": "", "steps": "", "inference": False, "basis": ""}
         j = i + 1
         while j < len(words) and not re.fullmatch(r"[;&|<>]+", words[j]):
             key, _, value = words[j].partition("=")
-            if key in ("--part", "--steps"):
+            if key in ("--part", "--steps", "--basis"):
                 c[key[2:]] = value or (words[j + 1] if j + 1 < len(words) else "")
             elif key == "--inference":
                 c["inference"] = True
@@ -653,16 +679,71 @@ def command_claims(command: str) -> list[dict]:
     return out
 
 
-def required_tool(d: Path, command: str) -> str:
-    """For the harness: which tool use a claim command skips; "" when it skips none. Decided from the question and the ledger, never from the claim's words."""
+def cited_names(facts: list[dict], cited: set[str]) -> set[str]:
+    """Names the cited compiled lines use, and one step back: for `da = obj->pwm->value[0]` cited through `x = da * i`, also pwm."""
+    rows = [f for f in facts if f.get("tool") == "firmware_facts" and f.get("kind") == "line"]
+    names: set[str] = set()
+    for f in rows:
+        if f["id"] not in cited:
+            continue
+        here = set(re.findall(r"[A-Za-z_]\w*", str(f.get("value", ""))))
+        names |= here
+        for g in rows:
+            m = re.search(r"\b([A-Za-z_]\w*)\s*=(?!=)(.+)", str(g.get("value", "")))
+            if m and m.group(1) in here and g["cite"]["file"] == f["cite"]["file"] and 0 <= f["cite"]["first"] - g["cite"]["first"] <= 40:
+                names |= set(re.findall(r"(?:->|\.)\s*([A-Za-z_]\w*)", m.group(2)))
+    return names
+
+
+def address_calls(facts: list[dict], cited: set[str]) -> dict[str, dict]:
+    """{callee: line fact} for calls that hand over an address (&x) and either stand on a cited line or write a name the cited lines use:
+    the value is decided inside the callee. (v2r54: refused on the call line, the model dropped that line from --basis and kept its words.)"""
+    used = cited_names(facts, cited)
+    lines = {(f["cite"]["file"], f["cite"]["first"]): str(f.get("value", "")) for f in facts if f.get("tool") == "firmware_facts" and f.get("kind") == "line"}
+    found: dict[str, dict] = {}
+    for f in facts:
+        if f.get("tool") != "firmware_facts" or f.get("kind") != "line":
+            continue
+        path, row = f["cite"]["file"], f["cite"]["first"]
+        while row > 0 and (path, row - 1) in lines and lines[(path, row - 1)].count("(") > lines[(path, row - 1)].count(")"):
+            row -= 1                                          # a cited continuation line: start where the call starts
+        text = lines.get((path, row), "")
+        while text.count("(") > text.count(")") and (path, row + 1) in lines:
+            row += 1
+            text += " " + lines[(path, row)]
+        for m in re.finditer(r"\b([A-Za-z_]\w*)\s*\(", text):
+            if m.group(1) in ("if", "while", "for", "switch", "return", "sizeof") or re.fullmatch(r"(?:mem|str)\w+|v?s?n?printf|sscanf|__\w+", m.group(1)):
+                # keywords, and C library calls: what they write is their documented behaviour, there is no body to read (memset v2r56)
+                continue
+            depth, arg, args = 1, "", []
+            for ch in text[m.end():]:
+                depth += {"(": 1, ")": -1}.get(ch, 0)
+                if not depth:
+                    break
+                if ch == "," and depth == 1:
+                    args.append(arg); arg = ""
+                else:
+                    arg += ch
+            given = [a for a in args + [arg] if re.match(r"\s*(?:\([^()]*\)\s*)*&(?!&)", a)]
+            # the thing handed over: the last name of &obj->pwm->value[0] is pwm
+            handed = {re.findall(r"[A-Za-z_]\w*", re.sub(r"\[[^\]]*\]|(?:->|\.)value\b", "", a))[-1] for a in given if re.search(r"&\s*[A-Za-z_]", a)}
+            if given and (f["id"] in cited or handed & used):
+                found.setdefault(m.group(1), f)
+    return found
+
+
+def skipped_tool(d: Path, command: str) -> str:
+    """Which tool use a claim command skips; "" when it skips none. Decided from the question and the ledger, never from the claim's words."""
     asked = command_claims(command)
+    if not asked:
+        return ""
+    facts = _read(d, FACTS)
     parts = parts_of(d)
-    if not asked or not parts:
+    if not parts:
         return ""
     sys.path.insert(0, str(HERE))
     import coverage as _cov
     ids = [f"A{n}" for n in range(1, len(parts) + 1)]
-    facts = _read(d, FACTS)
     done = {str(c.get("part", "")).upper() for c in live_claims(d) if c.get("steps")}
     built = next((f for f in facts if f.get("tool") == "firmware_facts" and re.search(r"gcc|armllvm|clang", str(f.get("build", "")))), None)
     has_steps = any(f.get("tool") == "func_actions" for f in facts)
@@ -679,6 +760,11 @@ def required_tool(d: Path, command: str) -> str:
             return (f"Part {part} (\"{parts[int(part[1:]) - 1][:100]}\") asks how or in which order the code works: record its steps first. {run}"
                     f"Then: ledger.py claim --steps F..,F.. --part {part}. After that, text claims for {part} are accepted. (--inference records a sentence as not established.)")
     return ""
+
+
+def required_tool(d: Path, command: str) -> str:
+    """For the harness: why this claim command waits: a tool use it skips."""
+    return skipped_tool(d, command)
 
 
 def step_sections(d: Path) -> str:
@@ -736,11 +822,24 @@ def cmd_claim_steps(d: Path, args, facts: dict, claims: dict) -> int:
         problems.append(f"--steps takes ids of func_actions.py or frame_table.py facts (one fact per counter group) only{'; not: ' + ', '.join(bad) if bad else ''}. Run func_actions.py PROJECT --build B FILE FUNCTION and use the ids it prints")
     if args.text:
         problems.append("with --steps the program writes the sentence: leave --text out (--part says which part of the question it answers)")
-    if args.replaces and args.replaces not in claims:
-        problems.append(f"{args.replaces} is not a claim")
+    if args.replaces:
+        bad_replaces = [r for r in args.replaces.split(",") if r.strip() not in claims]
+        if bad_replaces:
+            problems.append(f"{','.join(bad_replaces)} is not a claim")
     if problems:
         _event(d, "REFUSED claim: " + " | ".join(problems)); print("REFUSED:\n- " + "\n- ".join(problems)); return 1
     text = "[steps] " + step_text([facts[i] for i in ids])
+    same = next((c for c in live_claims(d) if c["text"] == text and (c.get("part") or "").strip() == (args.part or "").strip()), None)
+    if same:                                                 # one sentence recorded five times (steps claims)
+        if args.replaces:
+            new_ids = [r.strip() for r in args.replaces.split(",") if r.strip()]
+            merged = ",".join(dict.fromkeys(replaces_ids(same) + new_ids))
+            update_claim(d, same["id"], {"replaces": merged})
+            _event(d, f"claim {same['id']} supersedes {merged}")
+            print(f"OK {same['id']} (this sentence is already recorded; supersedes {merged})")
+            return 0
+        print(f"OK {same['id']} (this sentence is already recorded; nothing new)")
+        return 0
     counts = count_facts(facts, {facts[i]["func"] for i in ids}) if not any("head" in facts[i] for i in ids) else []
     if counts:
         ids += [f["id"] for f in counts]
@@ -797,8 +896,15 @@ def cmd_claim(d: Path, args) -> int:
     if left:                                     # "{F1139.value2}" is no reference form: it stayed in the claim as written (softuart v2r30 2026-11-27, accepted)
         ref_problems = [f"{', '.join(dict.fromkeys(left))} is not a reference the ledger can fill in: the forms are {{F<id>.value}}, {{F<id>.subject}}, {{F<id>.name}}, {{F<id>.at}}"]
     problems = ref_problems + (check_claim(args.text, basis, args.inference, facts, claims, args.replaces) if not ref_problems else [])
-    same = next((c for c in live_claims(d) if not problems and c["text"] == args.text and not args.replaces), None)
-    if same:                                                 # softuart v2r44: one sentence recorded five times
+    same = next((c for c in live_claims(d) if not problems and c["text"] == args.text and (c.get("part") or "").strip() == (args.part or "").strip()), None)
+    if same:                                                 # softuart v2r44: one sentence recorded five times; v2r45 (2026-11-30): reuse the id and supersede in place
+        if args.replaces:
+            new_ids = [r.strip() for r in args.replaces.split(",") if r.strip()]
+            merged = ",".join(dict.fromkeys(replaces_ids(same) + new_ids))
+            update_claim(d, same["id"], {"replaces": merged})
+            _event(d, f"claim {same['id']} supersedes {merged}")
+            print(f"OK {same['id']} (this sentence is already recorded; supersedes {merged})")
+            return 0
         print(f"OK {same['id']} (this sentence is already recorded; nothing new)")
         return 0
     if problems:
@@ -996,7 +1102,10 @@ def cmd_check_answer(d: Path, answer_path: str) -> int:
     facts = {f["id"]: f for f in _read(d, FACTS)}
     claims = {c["id"]: c for c in live_claims(d)}
     text = Path(answer_path).read_text(encoding="utf-8", errors="replace")
-    findings = [f"UNKNOWN ID {i}" for i in sorted(set(re.findall(r"\b([FC]\d+)\b", text))) if i not in facts and i not in claims]
+    findings = []
+    if not text.strip():
+        findings.append("EMPTY answer file")
+    findings += [f"UNKNOWN ID {i}" for i in sorted(set(re.findall(r"\b([FC]\d+)\b", text))) if i not in facts and i not in claims]
     pool = set().union(*(_fact_numbers(f) for f in facts.values())) if facts else set()
     for c in claims.values():
         pool.update(v for _, v in value_check.numbers(c["text"]))

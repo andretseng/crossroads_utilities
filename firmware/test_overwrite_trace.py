@@ -1,0 +1,88 @@
+import json, subprocess, sys, tempfile, unittest
+from pathlib import Path
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+P = Path.home() / "workspace_ccstheia/drone/escape32_drv8300_lp-am13e230x"
+
+SRC = ("static const Cfg g = { .periodValue = 10000, .other = 1 };\n"
+       "void setup(Handle *h) { h->pwmPeriod = 1666; DL_setTimeBasePeriodActive(base, h->pwmPeriod); }\n")
+
+
+def off(s):
+    return SRC.index(s)
+
+
+def ast(file):
+    def rng(s, n):
+        return {"begin": {"offset": off(s), "tokLen": 1, "line": SRC[:off(s)].count("\n") + 1}, "end": {"offset": off(s) + len(n) - 1, "tokLen": 1}}
+    return [{"kind": "TranslationUnitDecl", "inner": [
+        {"kind": "RecordDecl", "id": "R1", "completeDefinition": True, "inner": [{"kind": "FieldDecl", "name": "periodValue"}, {"kind": "FieldDecl", "name": "other"}]},
+        {"kind": "TypedefDecl", "id": "T1", "inner": [{"kind": "ElaboratedType", "ownedTagDecl": {"id": "R1"}}]},
+        {"kind": "VarDecl", "loc": {"file": file, "line": 1}, "inner": [
+            {"kind": "InitListExpr", "type": {"typeAliasDeclId": "T1"}, "inner": [
+                {"kind": "IntegerLiteral", "range": rng("10000", "10000")},
+                {"kind": "IntegerLiteral", "range": rng("1 }", "1")}]}]},
+        {"kind": "FunctionDecl", "name": "setup", "loc": {"line": 2}, "inner": [{"kind": "CompoundStmt", "inner": [
+            {"kind": "BinaryOperator", "opcode": "=", "range": {"begin": {"offset": off("h->pwmPeriod = 1666"), "line": 2}}, "inner": [
+                {"kind": "MemberExpr", "name": "pwmPeriod"},
+                {"kind": "IntegerLiteral", "range": rng("1666", "1666")}]},
+            {"kind": "CallExpr", "range": {"begin": {"offset": off("DL_setTimeBase"), "line": 2}, "end": {"offset": off(");"), "tokLen": 1}}, "inner": [
+                {"kind": "ImplicitCastExpr", "inner": [{"kind": "DeclRefExpr", "referencedDecl": {"name": "DL_setTimeBasePeriodActive"}}]},
+                {"kind": "DeclRefExpr", "range": rng("base", "base")},
+                {"kind": "MemberExpr", "name": "pwmPeriod", "range": {"begin": {"offset": off("h->pwmPeriod)"), "tokLen": 1}, "end": {"offset": off("h->pwmPeriod)") + 11, "tokLen": 1}}}]}]}]}]}]
+
+
+class Writers(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.TemporaryDirectory()
+        self.f = Path(self.d.name) / "x.c"
+        self.f.write_text(SRC)
+        from overwrite_trace import writers_in
+        self.rows = writers_in(ast(str(self.f)), r"^(periodValue|pwmPeriod)$|TimeBasePeriod", str(self.f))
+
+    def tearDown(self):
+        self.d.cleanup()
+
+    def test_init_assign_and_call_are_all_found(self):
+        got = {(r["kind"], r["name"], r["line"]) for r in self.rows}
+        self.assertIn(("init", "periodValue", 1), got)
+        self.assertIn(("assign", "pwmPeriod", 2), got)
+        self.assertIn(("call", "DL_setTimeBasePeriodActive", 2), got)
+
+    def test_init_value_text_and_unmatched_field_skipped(self):
+        init = [r for r in self.rows if r["kind"] == "init"]
+        self.assertEqual([r["text"] for r in init], ["10000"])
+
+    def test_call_arguments_text(self):
+        call = [r for r in self.rows if r["kind"] == "call"][0]
+        self.assertEqual(call["text"], "base, h->pwmPeriod")
+
+    def test_byte_offsets_survive_non_ascii_comments(self):
+        from overwrite_trace import _text
+        src = "// 中文註解\nint x = 1666;\n".encode()
+        b = src.index(b"1666")
+        node = {"range": {"begin": {"offset": b, "tokLen": 4}, "end": {"offset": b, "tokLen": 4}}}
+        self.assertEqual(_text(node, src), "1666")
+
+    def test_different_constants_are_flagged(self):
+        from overwrite_trace import flag_values
+        self.assertTrue(flag_values([{"value": 10000}, {"value": 1666}, {"value": None}]))
+        self.assertFalse(flag_values([{"value": 1666}, {"value": 1666}]))
+
+
+@unittest.skipUnless((P / "Debug/makefile").is_file(), "escape32_drv8300 project missing")
+class Real(unittest.TestCase):
+    def test_period_init_and_runtime_overwrite_both_listed(self):
+        p = subprocess.run([sys.executable, str(HERE / "overwrite_trace.py"), str(P), "--build", "Debug", r"^(periodValue|pwmPeriod)$|TimeBasePeriod", "--json"],
+                           capture_output=True, text=True, timeout=1500)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        d = json.loads(p.stdout)
+        by = {(Path(r["file"]).name, r["name"]): r for r in d["setters"]}
+        self.assertEqual(by[("ti_sdk_dl_config.c", "periodValue")]["value"], 10000)
+        self.assertEqual(by[("system_config.c", "pwmPeriod")]["value"], 1666)
+        self.assertTrue(any(r["name"] == "DL_MCPWM_setTimeBasePeriodActive" and r["function"] == "HAL_setupPWMs" for r in d["setters"]))
+        self.assertTrue(d["overwrite_suspected"])
+
+
+if __name__ == "__main__":
+    unittest.main()

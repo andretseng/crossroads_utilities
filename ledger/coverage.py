@@ -69,6 +69,9 @@ def _expand(item: str) -> list[str]:
     return [item]
 
 
+REQUEST_VERBS = "check|detail|explain|describe|list|show|analy[sz]e|compare|summari[sz]e|trace|derive|find|identify|verify|calculate|review"
+
+
 def question_parts(question: str) -> list[str]:
     """The things the question asks for, in its own words: numbered items; else the list after the full-width colon of a sentence; else the sentences that end
     with a question mark. [] when none of these shapes is there (then no part is demanded)."""
@@ -87,6 +90,11 @@ def question_parts(question: str) -> list[str]:
                 if len(found) >= 2:
                     for f in found:
                         items += _expand(f)
+        if not items:                                   # "check how X works, detail the scheme and explain its theory": one part per request
+            for sentence in re.split(r"(?<=[.?!])\s+|\n", question):
+                found = [c.strip(" .,;") for c in re.split(rf"(?:,\s*(?:and\s+|then\s+)?|\band\s+|\bthen\s+|;\s*)(?=(?:{REQUEST_VERBS})\b)", sentence, flags=re.I) if c.strip(" .,;")]
+                if len(found) >= 2 and all(re.match(rf"(?:please\s+)?(?:{REQUEST_VERBS})\b", c, re.I) for c in found):
+                    items += found
         if not items:
             items = [s.strip() for s in re.findall(r"[^.?？!。\n]{8,}[?？]", question)]
     return items[:MAX_PARTS]
@@ -106,7 +114,7 @@ def part_gaps(question: str, claims: list[dict], P: str = "PROJECT", B: str = "B
     for n, part in enumerate(question_parts(question), 1):
         if f"A{n}" not in answered:
             tip = hint(part, P, B)
-            out.append(f"COVERAGE part A{n}: no claim answers \"{part[:110]}\" (record it with --part A{n}" + (f"; to find it: {tip}" if tip else "") + ")")
+            out.append(f"COVERAGE part A{n}: no claim answers \"{part[:110]}\" (record it with --part A{n}; theory or interpretation: add --inference" + (f"; to find it: {tip}" if tip else "") + ")")
     return out
 
 
