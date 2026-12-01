@@ -228,8 +228,9 @@ def _to_ledger(argv, project_dir, at, source, build_name, data) -> None:
         file = str(base / source)
     argv = [a for a in argv if a != "--json"]
     for r in data.get("results", []):
+        unit = f" ({data['unit']})" if data.get("unit") and re.search(r"\b(?:sizeof|offsetof)\b", r["expr"]) else ""
         r["fact"] = ledger.record_fact("c_eval", argv, "value", file, line, line, r["expr"], r["value"],
-                                       text=f"{r['expr']} = {r['value']} ({data.get('unit', '')})", name=r["expr"],
+                                       text=f"{r['expr']} = {r['value']}{unit}", name=r["expr"],
                                        build=f"{build_name or ''} ({data.get('compiler', '')})", tool_path=str(Path(__file__).resolve()))
 
 

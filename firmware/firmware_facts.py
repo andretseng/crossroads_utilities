@@ -708,6 +708,14 @@ def main(argv=None):
     sizes = array_sizes(project, facts["name"], [x for x in run_argv if x != "--json"], cites)
     context = hardware_context(project, facts["name"], args[1:], facts=facts)
     if context:
+        ctx_path = next((str(Path(parse_cite(c)[0]) if os.path.isabs(parse_cite(c)[0]) else project / parse_cite(c)[0])
+                         for c in args[1:] if parse_cite(c)), str(project))
+        ctx_text = "\n".join(context)
+        fid = ledger.record_fact("firmware_facts", [x for x in run_argv if x != "--json"], "derived", ctx_path, 0, 0,
+                                 "hardware context", ctx_text, text=ctx_text, build=facts["name"],
+                                 tool_path=str(Path(__file__).resolve()))
+        if fid:
+            context[0] = f"[{fid}] {context[0]}"
         data["hardware_context"] = context
     found = source_relations(project, facts["name"], [x for x in run_argv if x != "--json"], args[1:])
     if found:
