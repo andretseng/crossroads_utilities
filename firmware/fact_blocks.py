@@ -68,8 +68,11 @@ def _fn_stem(name: str) -> str:
     return re.sub(r"\(.*$", "", name or "").strip()
 
 
+CORE_DERIVED_SUBJECTS = {"hardware context", "source relation"}
+
+
 def close_dependencies(facts: dict[str, dict], ids: list[str]) -> tuple[list[str], list[str]]:
-    """Include prerequisite 'derived' facts (hardware context, source relation, concurrency) sharing file or function name."""
+    """Include prerequisite 'derived' facts: core file-level context/relations/masking, or matching function name."""
     selected = [facts[fid] for fid in ids]
     files = {r.get("file") for r in selected if r.get("file")}
     fns = {_fn_stem(r.get("name", "")) for r in selected if r.get("name")} - {""}
@@ -78,7 +81,10 @@ def close_dependencies(facts: dict[str, dict], ids: list[str]) -> tuple[list[str
     for fid, rec in facts.items():
         if fid in seen or rec.get("kind") != "derived":
             continue
-        if (rec.get("file") and rec["file"] in files) or (_fn_stem(rec.get("name", "")) in fns):
+        subj = str(rec.get("subject", ""))
+        is_core = subj in CORE_DERIVED_SUBJECTS or subj.endswith("interrupt masking")
+        fn_match = _fn_stem(rec.get("name", "")) in fns
+        if fn_match or (is_core and rec.get("file") and rec["file"] in files):
             seen.add(fid)
             added.append(fid)
     return ids + added, added

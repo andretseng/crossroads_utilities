@@ -17,10 +17,11 @@ class FactBlocksTest(unittest.TestCase):
         rows = [
             {"id": "F1", "kind": "value", "subject": "P", "value": 1666, "file": "/p/a.c", "first": 10, "text": "P = 1666"},
             {"id": "F2", "kind": "line", "file": "/p/svgen.h", "first": 165, "text": "compiled: *pVa = va_pu - vcom_pu;"},
-            {"id": "F3", "kind": "derived", "file": "/p/svgen.h", "first": 160, "text": "SOURCE RELATION: sum = (-3)*vcom_pu"},
+            {"id": "F3", "kind": "derived", "file": "/p/svgen.h", "first": 160, "subject": "source relation", "text": "SOURCE RELATION: sum = (-3)*vcom_pu"},
             {"id": "F4", "kind": "call", "file": "/p/main.c", "first": 169, "name": "updateGlobalVariables()", "text": "main() calls step() [> 60]"},
             {"id": "F5", "kind": "value", "subject": "P", "value": 1666, "file": "/p/a.c", "first": 10, "text": "P = 1666"},
-            {"id": "F6", "kind": "derived", "file": "/p/main.c", "first": 169, "name": "updateGlobalVariables()", "text": "Snapshot coherence: not established"},
+            {"id": "F6", "kind": "derived", "file": "/p/main.c", "first": 169, "name": "updateGlobalVariables()", "subject": "updateGlobalVariables() interrupt masking", "text": "Snapshot coherence: not established"},
+            {"id": "F7", "kind": "derived", "file": "/p/svgen.h", "first": 400, "name": "unrelatedHelper()", "subject": "setter of x", "text": "unrelated setter"},
         ]
         self.tmp.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
 
@@ -28,6 +29,7 @@ class FactBlocksTest(unittest.TestCase):
         facts = fact_blocks.load_facts(self.tmp)
         ids, added = fact_blocks.close_dependencies(facts, ["F2", "F4"])
         self.assertEqual(added, ["F3", "F6"])
+        self.assertNotIn("F7", added)
         out = fact_blocks.render_blocks(facts, ids)
         self.assertIn("### Derived Relations, Hardware Context & Concurrency", out)
         self.assertIn("**[F3]** `svgen.h:160`: SOURCE RELATION: sum = (-3)*vcom_pu", out)
@@ -36,8 +38,8 @@ class FactBlocksTest(unittest.TestCase):
     def test_summary_dedup_priority_and_byte_cap(self):
         facts = fact_blocks.load_facts(self.tmp)
         sids = fact_blocks.summary_ids(facts)
-        # F5 duplicates F1 and is dropped; derived (F3, F6) come before call (F4) and value (F1).
-        self.assertEqual(sids, ["F3", "F6", "F4", "F1"])
+        # F5 duplicates F1 and is dropped; derived (F3, F6, F7) come before call (F4) and value (F1).
+        self.assertEqual(sids, ["F3", "F6", "F7", "F4", "F1"])
         page1 = fact_blocks.render_blocks(facts, sids, max_bytes=180, offset=0)
         self.assertIn("F3", page1)
         self.assertIn("[TRUNCATED:", page1)
