@@ -49,6 +49,13 @@ class S4Regressions(unittest.TestCase):
         self.assertIn("HARDWARE CONTEXT", fb.stdout)
         self.assertIn(hw_facts[0]["id"], fb.stdout)
 
+    def test_hal_range_300_345_does_not_pull_single_shunt_into_hardware_context(self):
+        r = self._run("firmware_facts.py", "solutions/motor_control/common_files/hal/controller_interface/include/hal.h:300-345")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        hw_section = r.stdout.split("HARDWARE CONTEXT", 1)[-1]
+        self.assertIn("HAL_writePWMData", hw_section)
+        self.assertNotIn("HAL_singleShuntCompensation", hw_section)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -25,20 +25,12 @@ DEFAULT_ENDPOINT = os.environ.get("OMLX_BASE_URL", "http://dreammaker.tail1f5a73
 DEFAULT_MODEL = os.environ.get("TRANSLATE_MODEL", "Inkling-2-Mini-oQ4e-mtp")
 DEFAULT_KEY_PATH = Path.home() / ".config/omlx/key"
 
-# Technical terms kept verbatim in English (case-insensitive word match, original casing preserved).
+# Acronyms, peripheral/protocol names, and inline tags kept verbatim in English.
+# Normal English engineering nouns (firmware, hardware, duty, offset, clamp, etc.) are NOT listed here so they translate into natural Taiwan Chinese.
 KEEP_TERMS = (
-    "sensorless", "3-shunt", "1-shunt", "shunt", "macro", "macros",
-    "ISR", "PWM", "duty", "compare", "period", "dead-band", "deadband",
-    "shadow", "clamp", "clamped", "clamping", "offset", "snapshot", "tearing",
-    "up-down", "common-mode", "per-unit", "pu", "ADC", "DMA", "FOC", "SVM",
-    "SVGEN", "MCPWM", "ePWM", "SysConfig", "build", "struct", "pointer",
-    "pinmux", "GPIO", "UART", "SPI", "I2C", "CAN", "MCAN", "LSB", "MSB",
-    "IIR", "KCL", "DC-link", "high-side", "low-side", "telemetry", "driver",
-    "handle", "firmware", "hardware", "register", "bit-field", "endianness",
-    "bootloader", "not established", "overflow", "underflow", "saturation",
-    "latch", "trip", "fault", "sync", "trigger", "prescaler", "counter",
-    "action", "debug", "release", "flash", "RAM", "ROM", "stack", "heap",
-    "cache", "volatile", "const", "static", "inline", "typedef", "enum", "union",
+    "ISR", "PWM", "ADC", "DMA", "FOC", "SVM", "SVGEN", "MCPWM", "ePWM",
+    "SysConfig", "GPIO", "UART", "SPI", "I2C", "CAN", "MCAN", "LSB", "MSB",
+    "IIR", "KCL", "RAM", "ROM", "DC-link", "DC-bus", "[inferenced]",
 )
 
 # Common Simplified-Chinese slips -> Traditional Chinese (Taiwan).
@@ -137,12 +129,13 @@ def call_translator(masked_text: str, endpoint: str, model: str, extra_terms: li
     system_prompt = (
         "You are a technical English-to-Traditional-Chinese (Taiwan, zh-TW) translator for embedded firmware reports.\n"
         "Rules:\n"
-        "1. Translate the English sentences into clear, natural Traditional Chinese (Taiwan).\n"
-        "2. Keep EVERY [[KEEP_N]] placeholder EXACTLY as written (do not translate, drop, or renumber).\n"
-        f"3. Keep technical terms and C/macro identifiers in English verbatim (do NOT translate them into Chinese): {keep_list}, and any ALL_CAPS or snake_case/camelCase identifiers.\n"
-        "4. Do NOT add, omit, or alter any numbers, formulas, file paths, or technical claims.\n"
-        "5. Use Traditional Chinese (Taiwan) only; never output Simplified Chinese.\n"
-        "6. Output ONLY the translated markdown, with no extra commentary."
+        "1. Translate ALL English prose and Markdown headings (e.g. Abstract -> 摘要, Detailed Analysis -> 詳細分析, Cautions & Open Items -> 注意事項與待確認項目) into clear, natural Traditional Chinese (Taiwan).\n"
+        "2. Do NOT leave ordinary English words (such as firmware, hardware, duty, offset, clamp, snapshot, driver, build, period, not established) untranslated inside Chinese sentences; translate them into standard Taiwan engineering terms (韌體、硬體、佔空比、偏移量、限幅、快照、驅動器、建置、週期、未確立).\n"
+        "3. Keep EVERY [[KEEP_N]] placeholder EXACTLY as written (do not translate, drop, or renumber).\n"
+        f"4. Keep ONLY these acronyms/tags and C/macro identifiers (ALL_CAPS, snake_case, camelCase) verbatim in English: {keep_list}.\n"
+        "5. Do NOT add, omit, or alter any numbers, formulas, file paths, or technical claims.\n"
+        "6. Use Traditional Chinese (Taiwan) only; never output Simplified Chinese.\n"
+        "7. Output ONLY the translated markdown, with no extra commentary."
     )
     payload = {
         "model": model,

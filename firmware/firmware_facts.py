@@ -603,10 +603,15 @@ def _context_groups_for(project: Path, build: str, facts: dict, path: Path, rel:
         return fallback
     if not funcs:
         return fallback
-    # a range that catches only `return; }` of the function before it asked for no statement of that function
+    # a range that catches only `return; }` of the function before it asked for no statement of that function;
+    # similarly, when multiple functions overlap, drop a partial neighbor whose overlap has no compare write.
     blank = re.sub(r"//[^\n]*|/\*.*?\*/", lambda m: "\n" * m.group().count("\n"), "\n".join(src_lines), flags=re.S).split("\n")
     asked = [fn for fn in funcs if re.sub(r"\breturn\s*;|[{}\s]", "", "".join(blank[max(first, fn[1]) - 1:min(last, fn[2])]))]
     funcs = asked or funcs
+    if len(funcs) > 1:
+        with_cmp = [fn for fn in funcs if (min(last, fn[2]) - max(first, fn[1]) + 1 > (fn[2] - fn[1]) // 2)
+                    or re.search(r"\bDL_MCPWM_setCounterCompare\w*Value\b", "\n".join(blank[max(first, fn[1]) - 1:min(last, fn[2])]))]
+        funcs = with_cmp or funcs
     out = []
     for name, fn_a, fn_b in funcs:
         outside = fn_a < first or fn_b > last

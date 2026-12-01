@@ -45,6 +45,9 @@ def main(argv=None) -> int:
             print(f"find_name: --also folder does not exist: {x}", file=sys.stderr)
             return 2
     project, names = Path(a[0]).expanduser().resolve(), a[1:]
+    if not project.exists():
+        print(f"find_name: project path does not exist: {project}", file=sys.stderr)
+        return 2
     pat = re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(re.escape(n) for n in names) + r")(?![A-Za-z0-9_])", re.I)
     from linked_resources import linked_resources
     if any(x.resolve() in ((Path.home() / "ti").resolve(), Path.home().resolve(), Path("/")) for x in also):

@@ -12,5 +12,10 @@ class T(unittest.TestCase):
         miss = subprocess.run([sys.executable, str(TOOL), str(d), "Half"], capture_output=True, text=True).stdout
         self.assertIn("not in any C/C++ file", miss)
 
+    def test_missing_project_path_exits_nonzero(self):
+        r = subprocess.run([sys.executable, str(TOOL), "/nonexistent/project/path", "Idc_A"], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("does not exist", r.stderr)
+
 if __name__ == "__main__":
     unittest.main()
