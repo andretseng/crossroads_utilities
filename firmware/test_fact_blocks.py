@@ -47,6 +47,14 @@ class FactBlocksTest(unittest.TestCase):
         with self.assertRaises(KeyError):
             fact_blocks.render_blocks(fact_blocks.load_facts(self.tmp), ["F999"])
 
+    def test_cli_out_writes_artifact(self):
+        out_path = self.tmp.parent / "blocks.md"
+        rc = fact_blocks.main(["F2", "--ledger", str(self.tmp), "--out", str(out_path)])
+        self.assertEqual(rc, 0)
+        text = out_path.read_text(encoding="utf-8")
+        self.assertIn("auto-included 1 prerequisite derived fact(s): F3", text)
+        self.assertIn("**[F3]** `svgen.h:160`: SOURCE RELATION: sum = (-3)*vcom_pu", text)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -162,6 +162,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-deps", action="store_true", help="Do not auto-include prerequisite derived facts for explicit IDs")
     p.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES, help=f"Byte cap for --summary (default: {DEFAULT_MAX_BYTES})")
     p.add_argument("--offset", type=int, default=0, help="Fact offset for --summary pagination")
+    p.add_argument("--out", help="Optional output file path (e.g. /tmp/fact_blocks.md)")
     args = p.parse_args(argv)
 
     ledger_file = Path(args.ledger) if args.ledger else Path(os.environ.get("LEDGER_DIR", "")) / "facts.jsonl"
@@ -190,9 +191,11 @@ def main(argv: list[str] | None = None) -> int:
     except KeyError as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 2
-    if added:
-        print(f"(auto-included {len(added)} prerequisite derived fact(s): {', '.join(added)})")
-    print(out)
+    header = f"(auto-included {len(added)} prerequisite derived fact(s): {', '.join(added)})\n" if added else ""
+    rendered = header + out + "\n"
+    if args.out:
+        Path(args.out).write_text(rendered, encoding="utf-8")
+    sys.stdout.write(rendered)
     return 0
 
 
