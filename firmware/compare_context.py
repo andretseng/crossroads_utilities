@@ -55,8 +55,74 @@ def candidates(rows: list[str], nodes: dict, edges: list) -> list[dict]:
     return found
 
 
-def lines_for(writes: dict, cands: list[dict], dot: str) -> list[str]:
+def base_of(expr: str) -> str:
+    """`a->b[i]` and `a->b[0]` name the same array: subscripts and blanks removed."""
+    return re.sub(r"\[[^\]]*\]|\s", "", expr)
+
+
+def chain_rows(rows: list[dict], values: list[str]) -> list[dict]:
+    """The assignments before the first compare write that give these values: writes to the same array or member, and the locals they use."""
+    first = min((r["line"] for r in rows if r["what"] == "call" and CALL.search(r["full"] + ";")), default=None)
+    before = [r for r in rows if r["what"] in ("write", "set") and (first is None or r["line"] < first)]
+    wanted = {base_of(v) for v in values}
+    used: dict[int, dict] = {}
+    def receives(r: dict) -> bool:
+        """A call that gets the address of the value, or the object or pointer that holds it, can change it."""
+        args = r["full"].partition("(")[2]
+        for w in wanted:
+            root = re.match(r"[*&(]*([A-Za-z_]\w*)", w)
+            if not root:
+                continue
+            by_address = r"&\s*" + re.escape(w) + r"(?![\w])"
+            holder = r"(?<![\w.>])&?\s*" + re.escape(root.group(1)) + r"(?![\w])(?!\s*(?:->|\.|\[|\())"
+            if re.search(by_address, args) or re.search(holder, args):
+                return True
+        return False
+
+    while True:
+        new = [(i, r) for i, r in enumerate(before) if i not in used and base_of(re.split(r"[-+*/%&|^<>]*=", r["full"], 1)[0]) in wanted]
+        if not new:                              # `a = b = c` gives two rows for one statement: the longer one holds both
+            calls = {i: {**r, "full": r["full"] + "   [this call receives the value or the object holding it: it may change it; what it does is not established here]"}
+                     for i, r in enumerate(rows) if r["what"] == "call" and (first is None or r["line"] < first) and receives(r)}
+            whole = [used[i] for i in sorted(used)]
+            whole = [r for r in whole if not any(o is not r and o["line"] == r["line"] and r["full"] in o["full"] for o in whole)]
+            return sorted(whole + list(calls.values()), key=lambda r: r["line"])
+        for i, r in new:
+            used[i] = r
+            parts = re.split(r"[-+*/%&|^<>]*=", r["full"], 1)
+            wanted |= set(re.findall(r"(?<![\w.>])[A-Za-z_]\w*(?![\w(])(?!\s*(?:->|\.|\())", parts[-1]))
+
+
+def limit_lines(project: Path, build: str, group: dict) -> list[str]:
+    """Casts and limits between the software value and the compare write, from the compiled function that holds the write."""
+    values = list(dict.fromkeys(v for found in group["writes"].values() for v in found))
+    name = group.get("function")
+    if not name:
+        return [f"  where `{'`, `'.join(values)}` come from is not established here (enclosing function unknown): casts and limits before the write are not listed"]
+    import c_facts
+    import func_actions
+    try:
+        fn, _, text = func_actions.definition(project, build, group["path"], name)
+        rows = func_actions.actions(fn, text, c_facts._make_offset_to_line(text), locals_too=True)
+    except (Exception, SystemExit) as e:
+        return [f"  casts and limits before the compare write in {name}() are not established ({str(e)[:100]})"]
+    found = chain_rows(rows, values)
+    if not found:
+        return [f"  {name}() assigns nothing to `{'`, `'.join(values)}` before the write: where the value comes from is not established here"]
+    source = text.splitlines()
+    out = [f"  software value -> compare write in {name}() (compiled, source order; casts and limits included):"]
+    for r in found:
+        under = " and ".join(" ".join(source[at - 1].split()) + ("" if then else " (else branch)") for at, then in r["guards"] if 0 < at <= len(source))
+        out.append(f"    line {r['line']}: {r['full']}" + (f"   under: {under}" if under else ""))
+    return out + ["    The value written is what remains after all of these; no single line gives it, and a relation to the software input holds only "
+                  "where none of the limits changes the value. Writes inside called functions, other functions or interrupts are not listed."]
+
+
+def lines_for_groups(groups: list[dict], cands: list[dict], dot: str) -> list[str]:
     out = ["HARDWARE CONTEXT for the compare writes below (computed from this build's SysConfig graph; a compare count is NOT a duty until this is applied)"]
+    expanded = [g["expanded"] for g in groups if g.get("expanded")]
+    if expanded:
+        out.append("  Context expanded beyond requested range: " + "; ".join(dict.fromkeys(expanded)))
     if not cands:
         return out + ["  not established: no configured output actions found; do not state any compare-to-output relation"]
     for c in cands:
@@ -66,23 +132,33 @@ def lines_for(writes: dict, cands: list[dict], dot: str) -> list[str]:
             n, letter = key[:-1], key[-1]
             out.append(f"    output {key} actions: {o['actions']}  routes: {'; '.join(o['routes']) or 'none'}")
             out.append(f"    output {key}: {o['fraction']}")
-            a, b = writes.get((n, "A")), writes.get((n, "B"))
             same = with_equal_compares(o["fraction"])
-            if letter == "A" and same and a and a == b and len(a) == 1:
-                out.append(f"    output {key}: compares {n}A and {n}B are both written with C = `{a[0]}` in the requested lines, so high fraction = {same} (it {'falls' if ' - ' in same else 'rises'} when C rises)")
+            if letter == "A" and same:
+                for g in groups:
+                    w = g["writes"]
+                    a, b = w.get((n, "A")), w.get((n, "B"))
+                    if a and a == b and len(a) == 1:
+                        out.append(f"    output {key}: compares {n}A and {n}B are both written with C = `{a[0]}` {g['where']}, so high fraction = {same} (it {'falls' if ' - ' in same else 'rises'} when C rises)")
     out.append("  Scope: 0 < C < P, output-action stage only, before dead-band, trip and software force; generated or runtime settings that change "
                "actions are not checked here; the switch or current this drives needs the circuit.")
     return out
 
 
-def block(project: Path, build: str, code: str) -> list[str]:
-    """The context lines for this code, or [] when it writes no supported compare value."""
-    writes = compare_writes(code)
-    if not writes:
+def lines_for(writes: dict, cands: list[dict], dot: str, where: str = "in the requested lines") -> list[str]:
+    groups = [{"writes": writes, "where": where}] if writes else []
+    return lines_for_groups(groups, cands, dot)
+
+
+def block(project: Path, build: str, code: str | list[dict]) -> list[str]:
+    """The context lines for this code (or per-region dicts), or [] when it writes no supported compare value."""
+    items = [{"code": code, "where": "in the requested lines", "expanded": None}] if isinstance(code, str) else code
+    groups = [{**item, "writes": w} for item in items if (w := compare_writes(item["code"]))]
+    if not groups:
         return []
+    limits = [line for g in groups for line in limit_lines(project, build, g)]
     dot = next(iter(sorted((project / build).rglob("internalConnections.dot"))), None)
     cfg = next(iter(sorted(x for x in project.glob("**/*.syscfg") if not {"Debug", "Release"} & set(x.parts))), None)
     if not dot or not cfg:
-        return lines_for(writes, [], "")
+        return lines_for_groups(groups, [], "") + limits
     nodes, edges = G.parse(dot)
-    return lines_for(writes, candidates(cfg.read_text(errors="replace").splitlines(), nodes, edges), dot.name)
+    return lines_for_groups(groups, candidates(cfg.read_text(errors="replace").splitlines(), nodes, edges), dot.name) + limits

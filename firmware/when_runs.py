@@ -19,6 +19,7 @@ sys.path.insert(0, str(HERE.parent / "ledger"))
 import c_facts  # noqa: E402
 import func_actions  # noqa: E402
 import project_facts  # noqa: E402
+import relations  # noqa: E402
 
 MAX_DEPTH = 6
 MAX_LINES = 24
@@ -65,15 +66,44 @@ def constants(project: str, build: str, at: str, conditions: list[str]) -> str:
     return ", ".join(out)
 
 
-def counted_in(files: list[Path], conditions: list[str]) -> list[str]:
-    """Where the variables a condition compares are stepped: 'x++ in ADC0_INT1_IRQHandler() isr.c:111'."""
+def _strip_comments_and_if0(text: str) -> list[str]:
+    """Strip /* ... */ and // ... comments and blank out top-level #if 0 .. #endif blocks, preserving 1-based line count."""
+    cleaned = re.sub(r"/\*.*?\*/|//[^\n]*", lambda m: "\n" * m.group().count("\n"), text, flags=re.S)
+    out, depth, skip_depth = [], 0, None
+    for line in cleaned.splitlines():
+        s = line.strip()
+        if re.match(r"#\s*if\b", s):
+            depth += 1
+            if skip_depth is None and re.match(r"#\s*if\s+0\b", s):
+                skip_depth = depth
+            out.append("")
+        elif re.match(r"#\s*(?:else|elif)\b", s) and skip_depth == depth:
+            skip_depth = None
+            out.append("")
+        elif re.match(r"#\s*endif\b", s) and depth > 0:
+            if skip_depth == depth:
+                skip_depth = None
+            depth -= 1
+            out.append("")
+        else:
+            out.append("" if skip_depth is not None else line)
+    return out
+
+
+def counted_in(files: list[Path], conditions: list[str], caller: str) -> list[str]:
+    """Where the variables a condition compares are stepped: 'x++ in ADC0_INT1_IRQHandler() isr.c:111'; when the caller testing it is not one
+    of those places, say that the limit does not count its passes."""
     from formula_view import enclosing
     out = []
     for member in sorted({m for c in conditions for m in re.findall(r"(?:\.|->)\s*([A-Za-z_]\w*)\s*(?:[<>]=?|[=!]=)", c)}):
+        steps = []
         for path in files:
-            for i, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-                if re.search(rf"\b{member}\s*(?:\+\+|\+=|--|-=)|(?:\+\+|--)\s*[\w.>-]*\b{member}\b", line.split("//")[0]):
-                    out.append(f"{member} is stepped in {enclosing(str(path), i)}() {path.name}:{i}")
+            for i, line in enumerate(_strip_comments_and_if0(path.read_text(encoding="utf-8", errors="replace")), 1):
+                if re.search(rf"\b{member}\s*(?:\+\+|\+=|--|-=)|(?:\+\+|--)\s*[\w.>-]*\b{member}\b", line):
+                    steps.append((enclosing(str(path), i), f"{path.name}:{i}"))
+        elsewhere = all(fn != caller for fn, _ in steps)
+        out += [f"{member} is stepped in {fn}() {at}" + (f", not in {caller}(): the limit counts these steps, not passes through {caller}() "
+                "[textual candidates, comments/#if 0 stripped]" if elsewhere else "") for fn, at in steps]
     return out[:4]
 
 
@@ -94,11 +124,51 @@ def chain(project: Path, build: str, name: str) -> list[dict]:
                 source = text.splitlines()
                 whole = [" ".join(source[at - 1].split()) + ("" if then else " (else branch)") for at, then in r["guards"] if 0 < at <= len(source)]
                 conditions = [p for p in r["path"] if p.startswith("loop")] + whole      # the whole condition: a cut one loses the limit's name
-                out.append({"depth": depth, "caller": caller, "callee": callee, "file": defined_in, "line": r["line"], "conditions": conditions})
+                strict = [s for a, b, s in relations.strict_minimums(fn, text, c_facts._make_offset_to_line(text)) if a <= r["line"] <= b]
+                out.append({"depth": depth, "caller": caller, "callee": callee, "file": defined_in, "line": r["line"], "conditions": conditions,
+                            "strict": strict})
             if rows and caller not in seen and depth + 1 < MAX_DEPTH and caller != "main" and not caller.endswith("IRQHandler"):
                 seen.add(caller)
                 todo.append((caller, depth + 1))
     return out
+
+
+MASKS = re.compile(r"^\W*(__disable_irq|__disable_fault_irq|__set_PRIMASK|__set_BASEPRI|__disable_interrupts|_disable_IRQ|HwiP_disable\w*|"
+                   r"DINT|Interrupt_disableGlobal|taskENTER_CRITICAL\w*|portDISABLE_INTERRUPTS)\s*\(")
+
+
+def snapshot_note(project: Path, build: str, name: str, rows: list[dict]) -> str:
+    """For a function main() reaches: whether the chain masks interrupts; unmasked, what it reads is not shown to be one snapshot."""
+    callers = {r["caller"]: r["file"] for r in rows}
+    if "main" not in callers or any(c.endswith("IRQHandler") for c in callers):
+        return ""
+    from formula_view import enclosing
+    own = next((str(p) for p in compiled_files(project, build) if p.suffix == ".c"
+                for i, line in enumerate(p.read_text(errors="replace").splitlines(), 1)
+                if re.match(rf"[A-Za-z_][^;=]*\b{re.escape(name)}\s*\(", line) and not line.rstrip().endswith(";") and enclosing(str(p), i) == name), "")
+    found, unread = [], []
+    for fn_name, path in [(name, own)] + list(callers.items()):
+        try:
+            fn, _, text = func_actions.definition(project, build, path or next(iter(callers.values())), fn_name)
+        except (LookupError, c_facts.EvalError):
+            unread.append(fn_name)
+            continue
+        for r in func_actions.actions(fn, text, c_facts._make_offset_to_line(text)):
+            m = r["what"] == "call" and MASKS.match(r["full"])
+            if m:
+                found.append(f"{fn_name}() calls {m.group(1)} at line {r['line']}")
+    chain_names = ", ".join(f"{n}()" for n in [name] + list(callers))
+    if found:
+        masking = "; ".join(found) + "; whether that covers a given read is not established here"
+    else:
+        masking = (f"searched only the own bodies of {chain_names}: no interrupt-mask call of a known name found there; functions they call were "
+                   "not searched, so this does not show that the path never masks interrupts")
+    if unread:
+        masking += "; not read: " + ", ".join(unread)
+    return (f"Snapshot coherence and fixed lag: not established by this analysis. "
+            f"{name}() is reached from main(): {masking}. Unless interrupts are masked, an interrupt can run between any two of its statements, so "
+            f"values it reads that an interrupt handler also writes are not shown to be one snapshot of one interrupt. "
+            "[not checked: other ways of masking, callees, which handlers write these values]")
 
 
 def main(argv=None) -> int:
@@ -118,11 +188,17 @@ def main(argv=None) -> int:
         for r in rows:
             where = " > ".join(r["conditions"]) or "unconditionally in the function body"
             values = constants(str(project), args.build, f"{r['file']}:{r['line']}", r["conditions"])
-            steps = counted_in(compiled_files(project, args.build), r["conditions"])
+            steps = counted_in(compiled_files(project, args.build), r["conditions"], r["caller"]) + r["strict"]
             sentence = f"{r['caller']}() calls {r['callee']}() [{where}]" + (f" with {values}" if values else "") + ("; " + "; ".join(steps) if steps else "")
             fid = ledger.record_fact("when_runs", a, "call", r["file"], r["line"], r["line"], f"{r['caller']}() -> {r['callee']}()", sentence,
                                      text=sentence, name=f"{r['caller']}()", build=args.build, tool_path=str(Path(__file__).resolve()))
             print(f"{'[' + fid + '] ' if fid else ''}{'  ' * r['depth']}{Path(r['file']).name}:{r['line']}  {sentence}")
+        note = snapshot_note(project, args.build, name, rows)
+        if note:
+            top = next(r for r in rows if r["caller"] == "main")
+            fid = ledger.record_fact("when_runs", a, "derived", top["file"], top["line"], top["line"], f"{name}() interrupt masking", note,
+                                     text=note, name=f"{name}()", build=args.build, tool_path=str(Path(__file__).resolve()))
+            print(f"{'[' + fid + '] ' if fid else ''}{note}")
     return status
 
 

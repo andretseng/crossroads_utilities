@@ -132,13 +132,18 @@ def includers(project, facts, header):
 
 # ---------- function ranges from the compiler's text AST (clang family) ----------
 
-LOC = re.compile(r"(/[^:<>,\s']+|<built-in>|<scratch space>|<command line>):(\d+):\d+|line:(\d+):\d+|col:\d+")
+LOC = re.compile(r"(<built-in>|<scratch space>|<command line>|(?<![\w/.-])(?!line:|col:)[^:<>,\s'\"]+):(\d+):\d+|line:(\d+):\d+|col:\d+")
 NAME = re.compile(r">\s+\S+\s+(?:(?:used|referenced|implicit|invalid|constexpr)\s+)*(\w+)\s+'")
 
 
-def ast_functions(compiler, flags, build_dir, source):
-    """[(name, first, last)] of the functions DEFINED in source, from `-Xclang -ast-dump` (streamed)."""
-    key = hashlib.sha1(json.dumps([compiler, flags, str(source), source.stat().st_mtime_ns]).encode()).hexdigest()
+def _ast_path(raw_file, build_dir):
+    return (Path(raw_file) if Path(raw_file).is_absolute() else build_dir / raw_file).resolve()
+
+
+def ast_functions(compiler, flags, build_dir, source, defined_in=None):
+    """[(name, first, last)] of the functions DEFINED in `defined_in` (default `source`), from `-Xclang -ast-dump` (streamed)."""
+    target = (defined_in or source).resolve()
+    key = hashlib.sha1(json.dumps([compiler, flags, str(source), source.stat().st_mtime_ns, str(target), target.stat().st_mtime_ns]).encode()).hexdigest()
     cached = CACHE / f"{key}.json"
     if cached.is_file():
         return [tuple(x) for x in json.loads(cached.read_text())]
@@ -153,7 +158,7 @@ def ast_functions(compiler, flags, build_dir, source):
             pending = None
         elif pending is not None and line.startswith(("|-", "`-")):
             pending = None                                        # next top-level decl: it was a prototype
-        begin = end = None
+        begin = end = end_file = None
         for i, m in enumerate(LOC.finditer(line)):
             if m.group(1):
                 cur_file, cur_line = m.group(1), int(m.group(2))
@@ -162,11 +167,12 @@ def ast_functions(compiler, flags, build_dir, source):
             if top and i == 0:
                 begin = (cur_file, cur_line)
             elif top and i == 1:
-                end = cur_line
-        if top and begin and begin[0] and Path(begin[0]).resolve() == source:
+                end, end_file = cur_line, cur_file
+        if top and begin and begin[0] and not begin[0].startswith("<") and _ast_path(begin[0], build_dir) == target:
             n = NAME.search(line)
             if n:
-                pending = (n.group(1), begin[1], end or begin[1])
+                last = end if (end is not None and end_file == begin[0] and end >= begin[1]) else begin[1]
+                pending = (n.group(1), begin[1], last)
     proc.wait()
     if proc.returncode:
         raise RuntimeError(f"AST dump failed (exit {proc.returncode})")
@@ -568,24 +574,103 @@ def show_equations(ids):
         print(text)
 
 
-def hardware_context(project, build, requests) -> list[str]:
-    """compare_context.py's block for the requested source lines; an extra, so a failure says so and never hides the lines."""
-    code = []
+def _context_groups_for(project: Path, build: str, facts: dict, path: Path, rel: str, first: int, last: int) -> list[dict]:
+    """Complete enclosing function texts for `path:first-last` when determinable from the build's AST; else the raw slice."""
+    src_lines = path.read_text(errors="replace").splitlines()
+    fallback = [{"code": "\n".join(src_lines[first - 1:last]), "where": "in the requested lines", "expanded": None}]
+    ext = path.suffix.lower()
+    if ext not in C_EXT | H_EXT:
+        return fallback
+    try:
+        resolved = path.resolve()
+        if ext in C_EXT:
+            if resolved not in compiled_sources(project, facts):
+                return fallback
+            tu, tu_rel = resolved, rel
+        else:
+            inc = includers(project, facts, resolved)
+            if not inc:
+                return fallback
+            tu = inc[0]
+            tu_rel = str(tu.relative_to(project)) if tu.is_relative_to(project) else tu.name
+        comp, flags = PF.compile_command(project, build, source=tu_rel)
+        family = platforms.for_compiler(comp)["family_kind"]
+        if family not in ("clang", "gnu"):
+            return fallback
+        funcs = [fn for fn in ast_functions(comp, flags, project / build, tu, defined_in=resolved)
+                 if fn[1] <= last and fn[2] >= first]
+    except (KeyError, RuntimeError, OSError, subprocess.SubprocessError):
+        return fallback
+    if not funcs:
+        return fallback
+    # a range that catches only `return; }` of the function before it asked for no statement of that function
+    blank = re.sub(r"//[^\n]*|/\*.*?\*/", lambda m: "\n" * m.group().count("\n"), "\n".join(src_lines), flags=re.S).split("\n")
+    asked = [fn for fn in funcs if re.sub(r"\breturn\s*;|[{}\s]", "", "".join(blank[max(first, fn[1]) - 1:min(last, fn[2])]))]
+    funcs = asked or funcs
+    out = []
+    for name, fn_a, fn_b in funcs:
+        outside = fn_a < first or fn_b > last
+        out.append({
+            "function": name, "path": str(resolved),
+            "code": "\n".join(src_lines[fn_a - 1:fn_b]),
+            "where": f"in {name}() ({rel}:{fn_a}-{fn_b})" if outside else "in the requested lines",
+            "expanded": f"{rel}:{first}-{last} -> {name}() ({rel}:{fn_a}-{fn_b})" if outside else None,
+        })
+    return out
+
+
+def hardware_context(project, build, requests, facts=None) -> list[str]:
+    """compare_context.py's block for the requested source lines (expanded to enclosing functions when AST bounds exist); an extra, so a failure says so and never hides the lines."""
+    from linked_resources import resolve_in_project
+    facts = facts or {"name": build}
+    groups, seen = [], {}
     for text in requests:
         parsed = parse_cite(text)
         if not parsed:
             continue
-        rel, first, last = parsed[0], parsed[1], parsed[2] if len(parsed) > 2 and parsed[2] else parsed[1]
-        path = Path(rel) if os.path.isabs(rel) else project / rel
-        if path.is_file():
-            code.append("\n".join(path.read_text(errors="replace").splitlines()[int(first) - 1:int(last)]))
-    if not code:
+        rel, first, last = parsed[0], int(parsed[1]), int(parsed[2] or parsed[1])
+        path = resolve_in_project(project, rel) or (Path(rel) if os.path.isabs(rel) else project / rel)
+        if not path.is_file():
+            continue
+        for g in _context_groups_for(project, build, facts, path, rel, first, last):
+            key = (str(path.resolve()), g["code"])
+            if key not in seen:
+                seen[key] = g
+                groups.append(g)
+            elif g["expanded"] is None:
+                seen[key]["where"] = g["where"]
+                seen[key]["expanded"] = None
+    if not groups:
         return []
     try:
         import compare_context
-        return compare_context.block(project, build, "\n".join(code))
+        return compare_context.block(project, build, groups)
     except (Exception, SystemExit) as e:
         return [f"HARDWARE CONTEXT not established ({str(e)[:120]}): do not state a compare-to-output relation from these lines"]
+
+
+def source_relations(project, build, argv, requests) -> list[str]:
+    """relations.py's sentences for the requested C lines, recorded as facts."""
+    out = []
+    for text in requests:
+        parsed = parse_cite(text)
+        if not parsed:
+            continue
+        rel, first, last = parsed[0], int(parsed[1]), int(parsed[2] if len(parsed) > 2 and parsed[2] else parsed[1])
+        path = Path(rel) if os.path.isabs(rel) else project / rel
+        if not path.is_file() or path.suffix not in (".c", ".h"):
+            continue
+        try:
+            import relations
+            found = relations.block(project, build, path, first, last)
+        except (Exception, SystemExit) as e:
+            out.append(f"SOURCE RELATION not established ({str(e)[:120]})")
+            continue
+        for at, sentence in found:
+            fid = ledger.record_fact("firmware_facts", argv, "derived", str(path), at, at, "source relation", sentence,
+                                     text=sentence, build=build, tool_path=str(Path(__file__).resolve()))
+            out.append((f"[{fid}] " if fid else "") + sentence)
+    return out
 
 
 def main(argv=None):
@@ -621,13 +706,16 @@ def main(argv=None):
     to_ledger(project, f"{facts['name']} ({compiler})", [x for x in run_argv if x != "--json"], cites)
     facts_log.record("firmware_facts", run_argv, data)
     sizes = array_sizes(project, facts["name"], [x for x in run_argv if x != "--json"], cites)
-    context = hardware_context(project, facts["name"], args[1:])
+    context = hardware_context(project, facts["name"], args[1:], facts=facts)
     if context:
         data["hardware_context"] = context
+    found = source_relations(project, facts["name"], [x for x in run_argv if x != "--json"], args[1:])
+    if found:
+        data["source_relations"] = found
     if as_json:
         print(json.dumps(data, indent=1))
     else:
-        for line in context:
+        for line in context + found:
             print(line)
         print(render(project, facts, why, family, compiler, cites))
         for line in sizes:
