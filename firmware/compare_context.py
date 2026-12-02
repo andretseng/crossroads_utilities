@@ -16,6 +16,11 @@ CALL = re.compile(r"\bDL_MCPWM_setCounterCompare\w*Value\s*\(([^;]*?)DL_MCPWM_CO
 TERM = re.compile(r"([+-]) ([\d.]+)\*(Cmp\w+)/P")
 
 
+def is_compare_call(name: str) -> bool:
+    """Return True when a call name matches a compare-write API handled by this module."""
+    return bool(re.match(r"^DL_MCPWM_setCounterCompare\w*Value$", name or ""))
+
+
 def compare_writes(code: str) -> dict[tuple[str, str], list[str]]:
     """{(output number, compare letter): value expressions} of the compare writes in this code (comments removed first)."""
     code = re.sub(r"//[^\n]*|/\*.*?\*/", " ", code, flags=re.S)
@@ -139,8 +144,7 @@ def lines_for_groups(groups: list[dict], cands: list[dict], dot: str) -> list[st
                     a, b = w.get((n, "A")), w.get((n, "B"))
                     if a and a == b and len(a) == 1:
                         out.append(f"    output {key}: compares {n}A and {n}B are both written with C = `{a[0]}` {g['where']}, so high fraction = {same} (it {'falls' if ' - ' in same else 'rises'} when C rises)")
-    out.append("  Scope: 0 < C < P, output-action stage only, before dead-band, trip and software force; generated or runtime settings that change "
-               "actions are not checked here; the switch or current this drives needs the circuit.")
+    out.append("  Scope: 0 < C < P, output-action stage only (NOT physical upper-switch duty), before dead-band, trip and software force, and subject to integer compare quantization (e.g. int16_t cast); generated or runtime settings (such as period/prescaler changes) are not checked here; the switch or current this drives needs the circuit.")
     return out
 
 

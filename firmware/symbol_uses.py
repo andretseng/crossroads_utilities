@@ -117,6 +117,8 @@ def main(argv=None) -> int:
         print(json.dumps({"uses": uniq, "no_compiled_c_use": missing, "files_scanned": scanned}, indent=1)); return 0
     for u in uniq:
         print(f"{('[' + u['fact'] + '] ') if u['fact'] else ''}{u['symbol']}  {u['function'] or 'file scope'}()  {Path(u['file']).name}:{u['line']}:  {u['code']}")
+    if uniq:
+        print(f"(scope: explicit identifier references in {scanned} compiled C files only; does not rule out pointer/struct-alias access, assembly/linker/debugger reads, or board hardware)")
     for s in missing:
         print(f"{s}: no compiled C code of this build ({scanned} source files) uses it; the linker script or an assembly file may (read those with link_facts.py / asm_view.py)")
     return 0

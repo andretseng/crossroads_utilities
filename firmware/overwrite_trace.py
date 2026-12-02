@@ -209,6 +209,27 @@ def _eval(project: Path, build: str, file: str, line: int, expr: str):
         return None
 
 
+def _emit_compare_context(project: Path, build: str, argv_rec: list[str], uniq: list[dict], ledger, me: str) -> list[str]:
+    """When matched calls include compare writes supported by compare_context, compute and record HARDWARE CONTEXT."""
+    import compare_context
+    cmp_rows = [r for r in uniq if r["kind"] == "call" and compare_context.is_compare_call(r["name"])]
+    if not cmp_rows:
+        return []
+    spans: dict[tuple[str, str], list[int]] = {}
+    for r in cmp_rows:
+        spans.setdefault((r["file"], r.get("function", "")), []).append(int(r["line"]))
+    cites = [f"{f}:{min(ls)}-{max(ls)}" for (f, _fn), ls in spans.items()]
+    import firmware_facts
+    ctx = firmware_facts.hardware_context(project, build, cites)
+    if ctx:
+        ctx_text = "\n".join(ctx)
+        fid = ledger.record_fact("overwrite_trace", argv_rec, "derived", cmp_rows[0]["file"], 0, 0,
+                                 "hardware context", ctx_text, text=ctx_text, build=build, tool_path=me)
+        if fid:
+            ctx[0] = f"[{fid}] {ctx[0]}"
+    return ctx
+
+
 def main(argv=None) -> int:
     import c_facts, call_chain, ledger, platforms, project_facts
     ap = argparse.ArgumentParser(prog="overwrite_trace.py")
@@ -257,11 +278,13 @@ def main(argv=None) -> int:
                                        text=f"{r['kind']} setter of {r['name']} in {r['function'] or 'file scope'}() at {where}: {r['text']}" + (f" (value {r['value']})" if r["value"] is not None else ""),
                                        name=f"{r['function']}()" if r["function"] else "", build=a.build, tool_path=me)
     differs = flag_values(uniq)
+    hw_ctx = _emit_compare_context(project, a.build, argv_rec, uniq, ledger, me) if not a.no_eval else []
     status = status_of(uniq, scanned, len(sources))
     code = {"ok": 0, "no-match": 3, "partial": 4}[status]
     if a.json:
         print(json.dumps({"status": status, "limitations": LIMITS, "files_expected": len(sources), "files_scanned": scanned, "skipped_files": skipped,
-                          "not_c_sources": not_c, "matched_count": len(uniq), "setters": uniq, "overwrite_suspected": differs}, indent=1)); return code
+                          "not_c_sources": not_c, "matched_count": len(uniq), "setters": uniq, "overwrite_suspected": differs,
+                          **({"hardware_context": hw_ctx} if hw_ctx else {})}, indent=1)); return code
     print(f"status: {status}; scanned {scanned} of {len(sources)} .c files; {len(uniq)} rows")
     print(LIMITS)
     for s in skipped:
@@ -276,6 +299,8 @@ def main(argv=None) -> int:
     if differs:
         print("OVERWRITE?: matching setters carry different constants (see => values). Whether two of them reach the same register is for you to establish: "
               "find the driver call that applies each struct/handle (symbol_uses.py) and the order (call_chain.py / when_runs.py).")
+    for line in hw_ctx:
+        print(line)
     return code
 
 

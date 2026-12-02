@@ -56,6 +56,15 @@ class S4Regressions(unittest.TestCase):
         self.assertIn("HAL_writePWMData", hw_section)
         self.assertNotIn("HAL_singleShuntCompensation", hw_section)
 
+    def test_overwrite_trace_compare_emits_hardware_context(self):
+        ld = tempfile.mkdtemp()
+        r = self._run("overwrite_trace.py", "compare", ledger_dir=ld)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("HARDWARE CONTEXT", r.stdout)
+        self.assertIn("1 - 0.5*CmpA/P - 0.5*CmpB/P", r.stdout)
+        facts = [json.loads(ln) for ln in (Path(ld) / "facts.jsonl").read_text().splitlines() if ln.strip()]
+        self.assertTrue(any(f.get("kind") == "derived" and f.get("subject") == "hardware context" for f in facts))
+
 
 if __name__ == "__main__":
     unittest.main()

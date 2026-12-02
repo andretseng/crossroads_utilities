@@ -161,7 +161,7 @@ def snapshot_note(project: Path, build: str, name: str, rows: list[dict]) -> str
     if found:
         masking = "; ".join(found) + "; whether that covers a given read is not established here"
     else:
-        masking = (f"searched only the own bodies of {chain_names}: no interrupt-mask call of a known name found there; functions they call were "
+        masking = (f"SCOPE LIMIT: searched only the own bodies of {chain_names}: no interrupt-mask call of a known name found there; functions they call were "
                    "not searched, so this does not show that the path never masks interrupts")
     if unread:
         masking += "; not read: " + ", ".join(unread)
