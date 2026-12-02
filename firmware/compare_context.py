@@ -143,7 +143,7 @@ def lines_for_groups(groups: list[dict], cands: list[dict], dot: str) -> list[st
                     w = g["writes"]
                     a, b = w.get((n, "A")), w.get((n, "B"))
                     if a and a == b and len(a) == 1:
-                        out.append(f"    output {key}: compares {n}A and {n}B are both written with C = `{a[0]}` {g['where']}, so high fraction = {same} (it {'falls' if ' - ' in same else 'rises'} when C rises)")
+                        out.append(f"    output {key}: compares {n}A and {n}B are both written with C = `{a[0]}` {g['where']}, so high fraction = {same} (it {'falls' if ' - ' in same else 'rises'} when C rises; output-action stage only, NOT physical switch duty)")
     out.append("  Scope: 0 < C < P, output-action stage only (NOT physical upper-switch duty), before dead-band, trip and software force, and subject to integer compare quantization (e.g. int16_t cast); generated or runtime settings (such as period/prescaler changes) are not checked here; the switch or current this drives needs the circuit.")
     return out
 
