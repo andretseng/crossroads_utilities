@@ -111,8 +111,9 @@ def replaced(form, definitions, used):
     return out
 
 
-def written_sum(fn, line_of):
-    """(first line, last line, sentence) for consecutive top-level `*out = expr;` statements, one per output pointer; else None."""
+def write_runs(fn, line_of):
+    """([run, ...], number of `*pointer = ...` assignments in the function); a run is the consecutive top-level `*out = expr;` statements, one per
+    output pointer, as [(pointer name, affine form, line)]."""
     body = next((n for n in kids(fn) if n.get("kind") == "CompoundStmt"), {})
     runs, run = [], []
     for stmt in kids(body):
@@ -134,9 +135,15 @@ def written_sum(fn, line_of):
     runs.append(run)
     written = [n for n in walk(fn) if n.get("kind") == "BinaryOperator" and n.get("opcode") == "="
                and kids(n)[0].get("kind") == "UnaryOperator" and kids(n)[0].get("opcode") == "*"]
+    return runs, len(written)
+
+
+def written_sum(fn, line_of):
+    """(first line, last line, sentence) for consecutive top-level `*out = expr;` statements, one per output pointer; else None."""
+    runs, written = write_runs(fn, line_of)
     for run in runs:
         names = [name for name, _, _ in run]
-        if len(run) < 2 or len(set(names)) != len(run) or len(written) != len(run):
+        if len(run) < 2 or len(set(names)) != len(run) or written != len(run):
             continue
         total = {}
         for _, form, _ in run:
@@ -149,6 +156,45 @@ def written_sum(fn, line_of):
         through = f"; locals assigned once are replaced by their expressions: {', '.join(sorted(used))}" if used else ""
         return (run[0][2], run[-1][2], f"{fn.get('name')}(): " + " + ".join("*" + n for n in names) + f" = {terms}  [{zero}sum of the right-hand sides as "
                 f"written, real arithmetic, distinct pointers{through}; the value of each term is not established here]")
+    return None
+
+
+def transform_scale(fn, line_of):
+    """(first line, last line, sentence) when a function writes exactly two output pointers as linear forms of two or three floating inputs and
+    their squares keep a fixed ratio on zero-sum inputs (a Clarke-type transform): states that ratio, so the scale (amplitude-invariant 2/3, or
+    power-invariant 1) is read from the program and not remembered. Else None."""
+    runs, written = write_runs(fn, line_of)
+    for run in runs:
+        if len(run) != 2 or written != 2 or len({n for n, _, _ in run}) != 2:
+            continue
+        used = set()
+        forms = [replaced(f, single_definitions(fn), used) for _, f, _ in run]
+        names = []
+        for f in forms:
+            names += [v for v, x in f.items() if v and x and v not in names]
+        if len(names) not in (2, 3) or any(f.get("") for f in forms):
+            continue
+        samples = [(1, -1, 0), (1, 1, -2), (2, -1, -1)] if len(names) == 3 else [(1, 0), (0, 1), (1, 1)]
+        ratios = []
+        for pt in samples:
+            val = dict(zip(names, pt))
+            if len(names) == 2:
+                third = -sum(pt)
+            out = [sum(float(x) * val.get(v, 0) for v, x in f.items() if v) for f in forms]
+            den = sum(p * p for p in pt) + (third * third if len(names) == 2 else 0)
+            ratios.append((out[0] ** 2 + out[1] ** 2) / den)
+        if max(ratios) - min(ratios) > 1e-4 * max(ratios):
+            continue
+        k = Fraction(ratios[0]).limit_denominator(60)
+        if abs(float(k) - ratios[0]) > 1e-4:
+            continue
+        kind = {Fraction(2, 3): "amplitude-invariant (outputs keep the amplitude of a balanced sinusoid)", Fraction(1): "power-invariant"}.get(k, "scale not 2/3 or 1")
+        third = "" if len(names) == 3 else f" (the third phase is taken as -({names[0]}+{names[1]}))"
+        x, y = (n for n, _, _ in run)
+        return (run[0][2], run[-1][2], f"{fn.get('name')}(): *{x}^2 + *{y}^2 = ({k})*({' + '.join(n + '^2' for n in names)}"
+                f"{' + (-(' + names[0] + '+' + names[1] + '))^2' if len(names) == 2 else ''}) when {'+'.join(names) if len(names) == 3 else 'the three inputs'} sum to 0{third}; "
+                f"so for two such triples p, q: p_a*q_a + p_b*q_b + p_c*q_c = ({1 / k})*(p_{x}*q_{x} + p_{y}*q_{y}): {kind}  "
+                f"[real arithmetic from the written expressions; that the program's phase quantities sum to 0 is its own assumption and is not established here]")
     return None
 
 
@@ -203,6 +249,6 @@ def block(project, build, path, first, last):
         if str(defined_in) != str(path) and not str(path).endswith(str(defined_in)):
             continue
         line_of = c_facts._make_offset_to_line(text)
-        found = [written_sum(fn, line_of)] + strict_minimums(fn, text, line_of)
+        found = [written_sum(fn, line_of), transform_scale(fn, line_of)] + strict_minimums(fn, text, line_of)
         out += [(a, f"SOURCE RELATION {s}") for a, b, s in filter(None, found) if a <= last and b >= first]
     return out

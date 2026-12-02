@@ -174,6 +174,22 @@ class TiLegacy(unittest.TestCase):
         self.assertIn("AST facts not available", c["note"])
 
 
+class MissingCite(unittest.TestCase):
+    """2026-12-02: a guessed path printed `no such file None`; the message must show the path given and the same-name files."""
+    def test_error_names_the_given_path_and_lists_same_name_files(self):
+        from firmware_facts import cite_facts
+        with tempfile.TemporaryDirectory() as td:
+            proj = Path(td); (proj / "hal" / "include").mkdir(parents=True); (proj / "hal" / "include" / "hal.h").write_text("x\n")
+            out = cite_facts(proj, None, None, None, None, "app_lib/include/hal.h:290-345")
+            self.assertIn("no such file app_lib/include/hal.h", out["error"])
+            self.assertNotIn("None", out["error"])
+            self.assertIn("hal/include/hal.h", out["error"])
+            self.assertIn("candidates only", out["error"])
+            self.assertEqual(out["lines"], [])
+            out = cite_facts(proj, None, None, None, None, "nowhere/missing.h:1-2")
+            self.assertEqual(out["error"], "no such file nowhere/missing.h")
+
+
 class ArraySizes(unittest.TestCase):
     def test_names_declared_with_brackets_are_found_not_the_ones_used(self):
         sys.path.insert(0, str(Path(__file__).resolve().parent))

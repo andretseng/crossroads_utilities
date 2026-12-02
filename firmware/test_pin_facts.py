@@ -26,5 +26,31 @@ class PinFacts(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
 
 
+class SyscfgNamed(unittest.TestCase):
+    """2026-12-02: after the linked-file resolver stopped taking the first same-name link, this fallback must not either."""
+    def setUp(self):
+        sys.path.insert(0, str(HERE))
+        from pin_facts import _syscfg_named
+        self.named = _syscfg_named
+
+    def test_one_file_with_that_bare_name(self):
+        a = Path("/w/escape32_msp/mcu/MSPM0G3507/ESCape32.syscfg")
+        self.assertEqual(self.named("ESCape32.syscfg", [a, Path("/w/other/other.syscfg")]), a)
+
+    def test_the_same_file_linked_twice_is_one_file(self):
+        a = Path("/w/mcu/ESCape32.syscfg")
+        self.assertEqual(self.named("ESCape32.syscfg", [a, a]), a)
+
+    def test_two_different_files_with_that_name_give_none(self):
+        self.assertIsNone(self.named("ESCape32.syscfg", [Path("/w/a/ESCape32.syscfg"), Path("/w/b/ESCape32.syscfg")]))
+
+    def test_no_file_with_that_name_gives_none(self):
+        self.assertIsNone(self.named("ESCape32.syscfg", [Path("/w/a/other.syscfg")]))
+        self.assertIsNone(self.named("ESCape32.syscfg", []))
+
+    def test_a_name_with_a_directory_is_not_rescued_by_its_base_name(self):
+        self.assertIsNone(self.named("boot/ESCape32.syscfg", [Path("/w/a/ESCape32.syscfg")]))
+
+
 if __name__ == "__main__":
     unittest.main()

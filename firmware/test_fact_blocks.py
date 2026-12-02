@@ -57,6 +57,24 @@ class FactBlocksTest(unittest.TestCase):
         self.assertIn("auto-included 1 prerequisite derived fact(s): F3", text)
         self.assertIn("**[F3]** `svgen.h:160`: SOURCE RELATION: sum = (-3)*vcom_pu", text)
 
+    def test_out_prints_the_final_answer_note_but_does_not_write_it_to_the_file(self):
+        import contextlib, io
+        out_path = self.tmp.parent / "blocks2.md"
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(fact_blocks.main(["F2", "--ledger", str(self.tmp), "--out", str(out_path)]), 0)
+        self.assertIn("do not write fact ids", buf.getvalue())
+        self.assertIn(str(out_path), buf.getvalue())
+        self.assertTrue(buf.getvalue().rstrip().endswith("in the answer text."))      # last thing the model reads before it writes
+        self.assertNotIn("do not write fact ids", out_path.read_text(encoding="utf-8"))
+
+    def test_browsing_without_out_has_no_note(self):
+        import contextlib, io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(fact_blocks.main(["F2", "--ledger", str(self.tmp)]), 0)
+        self.assertNotIn("do not write fact ids", buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

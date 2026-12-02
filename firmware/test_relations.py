@@ -63,6 +63,30 @@ class Relations(unittest.TestCase):
             self.assertEqual(relations.strict_minimums(fn, src, line), [], test)
 
     @unittest.skipUnless((AM13 / "Debug" / "makefile").is_file(), "AM13 Debug build not present")
+    def test_clarke_scale_is_read_from_the_program_not_remembered(self):
+        """2026-12-02: a model wrote the alpha-beta form of a power as power-invariant and dropped the 1.5; the library is amplitude-invariant."""
+        three = "void f(float a,float b,float c,float *al,float *be){\n *al = ((2.0f*a) - (b + c)) * 0.33333334f;\n *be = (b - c) * 0.57735026f;\n}\n"
+        fn, line = function(three)
+        s = relations.transform_scale(fn, line)[2]
+        self.assertIn("*al^2 + *be^2 = (2/3)*(a^2 + b^2 + c^2)", s)
+        self.assertIn("(3/2)*(p_al*q_al + p_be*q_be)", s)
+        self.assertIn("amplitude-invariant", s)
+        two = "void f(float a,float b,float *al,float *be){\n *al = a;\n *be = (a + (2.0f*b)) * 0.57735026f;\n}\n"
+        fn, line = function(two)
+        s = relations.transform_scale(fn, line)[2]
+        self.assertIn("(2/3)", s); self.assertIn("amplitude-invariant", s); self.assertIn("third phase is taken as", s)
+        orth = "void f(float a,float b,float c,float *al,float *be){\n *al = ((2.0f*a) - (b + c)) * 0.40824829f;\n *be = (b - c) * 0.70710677f;\n}\n"
+        fn, line = function(orth)
+        s = relations.transform_scale(fn, line)[2]
+        self.assertIn("= (1)*(", s); self.assertIn("power-invariant", s)
+
+    def test_no_scale_relation_for_things_that_are_not_a_transform_of_that_kind(self):
+        for body in ("*al = a; *be = a;", "*al = a + 1.0f; *be = b;", "*al = a*b; *be = b;", "*al = a; if (b > 0.0f) *be = b;"):
+            fn, line = function("void f(float a,float b,float c,float *al,float *be){" + body + "}")
+            self.assertIsNone(relations.transform_scale(fn, line), body)
+        fn, line = function("void f(float a,float b,float c,float *al,float *be){ *al = a + b; *be = a - c; }")
+        self.assertIsNone(relations.transform_scale(fn, line))        # ratio not constant over zero-sum inputs
+
     def test_the_source_reader_delivers_both(self):
         svgen = AM13 / "source/realtimelib/transforms/svgen/include/svgen.h"
         for cite, part in ((f"{svgen}:108-170", "(-3)*vcom_pu"), ("main.c:160-172", ">= 61, not 60")):

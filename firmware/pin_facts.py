@@ -37,6 +37,15 @@ def parse(text: str, project: Path) -> list[dict]:
     return pins
 
 
+def _syscfg_named(file: str, syscfgs: list) -> "Path | None":
+    """The linked SysConfig file the inventory named by its bare file name; None when no file or several different files carry that name
+    (it used to take the first), or when the name has a directory part (a mismatching directory is not rescued by the base name)."""
+    if Path(file).name != file:
+        return None
+    same = list(dict.fromkeys(x for x in syscfgs if x.name == file))
+    return same[0] if len(same) == 1 else None
+
+
 def main(argv=None) -> int:
     a = list(sys.argv[1:] if argv is None else argv)
     if "--build" in a[:-1]:                                  # models pass it as to every other tool; the .syscfg does not depend on it
@@ -75,7 +84,7 @@ def main(argv=None) -> int:
         from linked_resources import resolve_in_project
         resolved = resolve_in_project(project, p["file"]) if p["file"] else None
         if not resolved and p["file"]:
-            resolved = next((x for x in syscfgs if x.name == Path(p["file"]).name), None)
+            resolved = _syscfg_named(p["file"], syscfgs)
         path = str(resolved or (project / p["file"]).resolve()) if p["file"] else ""
         value = f"pin {p['pin']}; {p['assign']}" + "".join(f"; {n}" for n in p["notes"])
         fid = ledger.record_fact("pin_facts", [str(project)], "config", path, p["line"], p["line"], p["pad"], value, text=value,

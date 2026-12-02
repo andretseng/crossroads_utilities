@@ -9,7 +9,8 @@ A "setter" is found by the compiler's AST (macros and #if branches resolved, com
   - init    a struct initializer entry   `.periodValue = 10000`        (field name from the struct declaration)
   - assign  a member assignment          `cfg.pwmPeriod = EXPR`, `h->pwmPeriod = EXPR`, `reg->PERIOD |= EXPR`
   - call    a call whose callee matches  `DL_MCPWM_setTimeBasePeriodActive(base, h->pwmPeriod)`
-Each setter shows its function, file:line and value text; the value is evaluated by the compiler (c_eval) when it is a constant at that line.
+Each setter shows its function, file:line and value text; an init row also names the object it initializes and that object's struct type
+(`gADC_0_INT1_IntNConfig (DL_ADC_IntNConfig)`), because one field name (e.g. `trigger`) can sit in several struct types with different meanings; the value is evaluated by the compiler (c_eval) when it is a constant at that line.
 Different evaluated values for matching setters are flagged OVERWRITE?: the tool cannot know which two setters reach the same register, so
 read the list with the driver call that applies the struct (call_chain.py / when_runs.py give the order) and decide; it never states a winner.
 Platform-neutral: no vendor API name is built in. Choose PROP_REGEX from the names in the register document or the driver API.
@@ -106,6 +107,19 @@ def _field_index(ast) -> tuple[dict, dict]:
     return fields, alias
 
 
+def _ctype(qual):
+    """Struct type spelling of an initializer list; anonymous types lose their file path."""
+    return re.sub(r"\((?:unnamed|anonymous)[^)]*\)", "<anon>", qual) if qual else None
+
+
+def _core(r: dict) -> str:
+    """Where a setter sits: `fn()` / `file scope()`, or for an init row the initialized object and its type (with the function when local)."""
+    if not r.get("container"):
+        return f"{r['function'] or 'file scope'}()"
+    typ = f" ({r['container_type']})" if r.get("container_type") else ""
+    return (f"{r['function']}() " if r["function"] else "") + f"{r['container']}{typ}"
+
+
 def writers_in(ast, prop_re: str, this_file: str, source_of=None):
     """[{kind, name, function, file, line, text}] for setters whose name matches prop_re. `source_of(file)` -> source text (default: read it)."""
     rx = re.compile(prop_re, re.I)
@@ -129,16 +143,17 @@ def writers_in(ast, prop_re: str, this_file: str, source_of=None):
             return source(file)[:use["offset"]].count(b"\n") + 1
         return None
 
-    def add(kind, name, fn, node_file, begin_node, text):
+    def add(kind, name, fn, node_file, begin_node, text, **extra):
         file, _line, _off, use = _pos(((begin_node.get("range") or {}).get("begin")), None)
         file = file or node_file
         line = line_of(file, use)
         if line is not None:
-            out.append({"kind": kind, "name": name, "function": fn, "file": str(Path(file).resolve()) if Path(file).exists() else file, "line": line, "text": text})
+            out.append({"kind": kind, "name": name, "function": fn, "file": str(Path(file).resolve()) if Path(file).exists() else file, "line": line, "text": text, **extra})
 
-    def walk(n, fn, parent_file):
+    def walk(n, fn, parent_file, own=None):
         if not isinstance(n, dict):
             return
+        names = None
         begin = (n.get("range") or {}).get("begin") or {}
         loc = n.get("loc") or {}
         explicit = loc.get("file") or begin.get("file") or (begin.get("expansionLoc") or {}).get("file")
@@ -149,6 +164,10 @@ def writers_in(ast, prop_re: str, this_file: str, source_of=None):
             fn = n["name"]
         kind = n.get("kind")
         inner = n.get("inner", []) or []
+        if kind == "VarDecl" and n.get("name"):
+            own = (n["name"], "")                      # object being declared; `own[1]` is the path inside it (.field / [i])
+        elif kind == "CompoundLiteralExpr":
+            own = ("<compound literal>", "")
         if kind in ("BinaryOperator", "CompoundAssignOperator") and n.get("opcode") in ASSIGN_OPS and len(inner) == 2:
             lhs = inner[0]
             while lhs.get("kind") in ("ImplicitCastExpr", "ParenExpr") and lhs.get("inner"):
@@ -177,9 +196,14 @@ def writers_in(ast, prop_re: str, this_file: str, source_of=None):
                 for i, item in enumerate(inner):
                     if i < len(names) and names[i] and rx.search(names[i]) and item.get("kind") != "ImplicitValueInitExpr":
                         f = ((item.get("range") or {}).get("begin") or {}).get("file") or node_file
-                        add("init", names[i], fn, node_file, item, _text(item, source(f)) or "")
-        for c in inner:
-            walk(c, fn, node_file)
+                        add("init", names[i], fn, node_file, item, _text(item, source(f)) or "",
+                            **({"container": own[0] + own[1], "container_type": _ctype(t.get("qualType"))} if own else {}))
+        for i, c in enumerate(inner):
+            co = own
+            if kind == "InitListExpr" and own and c.get("kind") == "InitListExpr":
+                nm = names[i] if names and i < len(names) and names[i] else None
+                co = (own[0], own[1] + (f".{nm}" if nm else f"[{i}]"))
+            walk(c, fn, node_file, co)
 
     for n in ast:
         walk(n, None, None)
@@ -264,7 +288,7 @@ def main(argv=None) -> int:
         rows.extend(writers_in(ast, a.prop_regex, str(src)))
     uniq, keys = [], set()
     for r in sorted(rows, key=lambda x: (x["file"], x["line"], x["name"], x["kind"])):
-        k = (r["file"], r["line"], r["name"], r["kind"], r["text"])
+        k = (r["file"], r["line"], r["name"], r["kind"], r["text"], r.get("container"))
         if k not in keys:
             keys.add(k); uniq.append(r)
     for r in uniq:
@@ -274,9 +298,10 @@ def main(argv=None) -> int:
             r["value"] = _eval(project, a.build, r["file"], r["line"], expr) if expr else None
         where = f"{Path(r['file']).name}:{r['line']}"
         r["fact"] = ledger.record_fact("overwrite_trace", argv_rec, "derived", r["file"], r["line"], r["line"], f"setter of {r['name']}",
-                                       f"{r['kind']} {r['name']} in {r['function'] or 'file scope'}() {where}: {r['text']}" + (f" = {r['value']}" if r["value"] is not None else ""),
-                                       text=f"{r['kind']} setter of {r['name']} in {r['function'] or 'file scope'}() at {where}: {r['text']}" + (f" (value {r['value']})" if r["value"] is not None else ""),
-                                       name=f"{r['function']}()" if r["function"] else "", build=a.build, tool_path=me)
+                                       f"{r['kind']} {r['name']} in {_core(r)} {where}: {r['text']}" + (f" = {r['value']}" if r["value"] is not None else ""),
+                                       text=f"{r['kind']} setter of {r['name']} in {_core(r)} at {where}: {r['text']}" + (f" (value {r['value']})" if r["value"] is not None else ""),
+                                       name=f"{r['function']}()" if r["function"] else "", build=a.build, tool_path=me,
+                                       extra={"container": r["container"], "container_type": r.get("container_type")} if r.get("container") else None)
     differs = flag_values(uniq)
     hw_ctx = _emit_compare_context(project, a.build, argv_rec, uniq, ledger, me) if not a.no_eval else []
     status = status_of(uniq, scanned, len(sources))
@@ -293,7 +318,7 @@ def main(argv=None) -> int:
         print(f"not scanned (not .c): {', '.join(not_c[:8])}{' ...' if len(not_c) > 8 else ''}")
     for r in uniq:
         v = f"  => {r['value']}" if r["value"] is not None else ""
-        print(f"{('[' + r['fact'] + '] ') if r['fact'] else ''}{r['kind']:6} {r['name']}  {r['function'] or 'file scope'}()  {Path(r['file']).name}:{r['line']}:  {r['text']}{v}")
+        print(f"{('[' + r['fact'] + '] ') if r['fact'] else ''}{r['kind']:6} {r['name']}  {_core(r)}  {Path(r['file']).name}:{r['line']}:  {r['text']}{v}")
     if not uniq:
         print(f"no compiled setter matching /{a.prop_regex}/ in {scanned} source files; try a broader regex or the register-level name")
     if differs:

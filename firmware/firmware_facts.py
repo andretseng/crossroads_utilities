@@ -301,7 +301,9 @@ def cite_facts(project, facts, family, compiler, flags, text):
     from linked_resources import resolve_in_project
     path = resolve_in_project(project, rel)
     if path is None or not path.is_file():
-        out["error"] = f"no such file {path}"
+        from linked_resources import same_name_candidates
+        cands, more = same_name_candidates(project, rel)
+        out["error"] = f"no such file {rel}" + (f"; files with the same name in the project (candidates only, not checked against your cite): {', '.join(cands)}{' ...' if more else ''}" if cands else "")
         return out
     src = path.read_text(encoding="utf-8", errors="replace").splitlines()
     if 1 <= a <= len(src) < b:                                # asked past the end: the lines that exist, and say so

@@ -26,6 +26,12 @@ KIND_GROUPS = (
 DEFAULT_MAX_BYTES = 24000
 
 
+# Printed (not written to the --out file) after the blocks when --out is used, i.e. at the step right before the final answer: the ids above belong
+# to the file; an answer that shows them was seen in 4 of 9 runs on 2026-12-02 (agents.md says not to).
+ANSWER_NOTE = ("\nNOTE for your final answer: the [F..] ids above stay in {out}. In the answer cite function names, `file:line`, code, math and tables; "
+               "do not write fact ids (F25, F25-F31, [F25]) in the answer text.\n")
+
+
 def expand_ids(tokens: list[str]) -> list[str]:
     """Expand tokens like ['F1', 'F3-F5'] into ['F1', 'F3', 'F4', 'F5'] preserving order."""
     out: list[str] = []
@@ -202,6 +208,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.out:
         Path(args.out).write_text(rendered, encoding="utf-8")
     sys.stdout.write(rendered)
+    if args.out:
+        sys.stdout.write(ANSWER_NOTE.format(out=args.out))
     return 0
 
 
