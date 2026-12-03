@@ -17,6 +17,7 @@ errors they carry, is not established here.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -69,13 +70,45 @@ def substitute(expr: str, values: dict[str, str]) -> tuple[str, set[str]]:
     return expr, found
 
 
-def evaluate(project: str, build: str, at: str, exprs: list[str]) -> list[float]:
+def evaluate(project: str, build: str, at: str, exprs: list[str], ledger: bool = True) -> list[float]:
+    env = None if ledger else {k: v for k, v in os.environ.items() if k != "LEDGER_DIR"}
     r = subprocess.run([sys.executable, str(HERE / "c_eval.py"), project, "--build", build, "--at", at, *exprs, "--json"],
-                       capture_output=True, text=True, timeout=600)
+                       capture_output=True, text=True, timeout=600, env=env)
     if r.returncode != 0:
         raise SystemExit(f"line_error: c_eval could not evaluate (exit {r.returncode}); an operand without a value is named below. "
                          f"Give it with --at NAME=V.\n{r.stderr.strip()}")
     return [x["value"] for x in json.loads(r.stdout)["results"]]
+
+
+def default_battery(project: str, build: str, cite: str, firsts: list[str], seconds: list[str]) -> str:
+    """One sentence for a line `lhs = sum of firsts[k]*seconds[k]`: three error cases that give the SAME measured sum of the second operands and
+    three different changes, each change evaluated by the build's compiler on the line's own expression (agy 2026-12-03, Idc_A runs 11-34:
+    a residual in one operand set was turned into `constant * that sum`). Called by relations.block(); the caller records the sentence as one fact,
+    so c_eval runs without the ledger here."""
+    file, line = cite.rsplit(":", 1)
+    path = resolve_in_project(Path(project).expanduser().resolve(), file)
+    if path is None:
+        raise SystemExit(f"no project or linked source {file}")
+    lhs, rhs = split_assignment(statement(path, int(line)))
+    n, c = len(firsts), 0.1
+    u = [0.3] + [0.1 if k % 2 else -0.1 for k in range(1, n)]               # the first set does not sum to 0
+    v = [1.0] + [round(-1.0 / (n - 1), 6)] * (n - 1)                         # the second set sums to 0 before the errors
+    zero = [0.0] * n
+    cases = [(zero, [c] * n, f"{', '.join(firsts)} all 0, every one of {', '.join(seconds)} + {c}"),
+             (u, [c] * n, f"{', '.join(firsts)} = ({', '.join(map(str, u))}), every one of {', '.join(seconds)} + {c}"),
+             (u, [0.0] * (n - 1) + [round(n * c, 6)], f"same {', '.join(firsts)}, only {seconds[-1]} + {round(n * c, 6)}")]
+    exprs = []
+    for first, err, _ in cases:
+        at = {**dict(zip(firsts, map(str, first))), **dict(zip(seconds, map(str, v)))}
+        meas = {**dict(zip(firsts, map(str, first))), **{k: f"({x}) + ({e})" for k, x, e in zip(seconds, v, err)}}
+        exprs.append(f"({substitute(rhs, meas)[0]}) - ({substitute(rhs, at)[0]})")
+    got = evaluate(project, build, cite, exprs, ledger=False)
+    rows = "; ".join(f"({i + 1}) {label}: change {x:.6g}" for i, ((_, _, label), x) in enumerate(zip(cases, got)))
+    return (f"LINE ERROR {cite} `{lhs} = {rhs}` (each change computed by c_eval with this build's compiler, on this expression): "
+            f"{', '.join(seconds)} = ({', '.join(map(str, v))}) before the errors (sum 0), and in every case below the errors make their sum "
+            f"{round(n * c, 6)}: {rows}. The same sum gives different changes, so the change caused by errors is not fixed by the sum of the "
+            f"errors; it is the sum of (partial derivative)*error over the operands, as the relation above states (with the roles of the two sets "
+            f"exchanged the same holds). Which operands are measurements, and what errors they carry, is not established here.")
 
 
 def pairs(items: list[str], flag: str) -> dict[str, str]:

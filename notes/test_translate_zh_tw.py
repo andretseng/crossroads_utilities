@@ -34,6 +34,49 @@ class TranslateZhTwTest(unittest.TestCase):
         self.assertIn("```代码\n软件\n```", out)
         self.assertIn("保持不變", out)
 
+    def test_bare_identifiers_and_quoted_excerpts_are_kept(self):
+        src = 'Idc_A sums d_k times the current; MCPWM4 and offsetCalib run. The tool says "a product of lengths is >= 0".'
+        masked, originals = translate_zh_tw.protect(src)
+        for token in ("Idc_A", "d_k", "MCPWM4", "offsetCalib", '"a product of lengths is >= 0"'):
+            self.assertIn(token, originals)
+        self.assertIn("sums", masked)          # ordinary English still goes to the translator
+
+    def test_chunks_split_at_blank_lines_and_keep_everything(self):
+        text = "\n\n".join(f"para {i} " + "x" * 900 for i in range(8))
+        parts = translate_zh_tw.chunks(text, 3000)
+        self.assertGreater(len(parts), 1)
+        self.assertTrue(all(len(p) <= 3000 for p in parts))
+        self.assertEqual("".join(parts), text)
+
+    def test_long_answer_is_sent_in_chunks_with_global_placeholders(self):
+        sent = []
+        def fake(piece, **kw):
+            sent.append(piece); return piece.replace("word", "字")
+        orig = translate_zh_tw.call_translator
+        translate_zh_tw.call_translator = fake
+        try:
+            src = "\n\n".join(f"word `code_{i}` word " + "y" * 1500 for i in range(4))
+            out = translate_zh_tw.translate_text(src)
+        finally:
+            translate_zh_tw.call_translator = orig
+        self.assertGreater(len(sent), 1)
+        for i in range(4):
+            self.assertIn(f"`code_{i}`", out)
+        self.assertEqual(translate_zh_tw.check(src, out), [])
+
+    def test_check_reports_a_lost_number_a_changed_code_span_and_a_lost_tag(self):
+        en = "## Stage\nP = 1666 counts, `minCMPValue = 300`, [inferenced] from the rule.\n"
+        zh = "## 階段\nP = 1667 計數，`minCMPValue = 301`，由規則推得。\n"
+        probs = translate_zh_tw.check(en, zh)
+        self.assertTrue(any("number lost (1x): 1666" in p for p in probs))
+        self.assertTrue(any("inline code lost" in p for p in probs))
+        self.assertTrue(any("[inferenced] tag lost" in p for p in probs))
+        self.assertEqual(translate_zh_tw.check(en, en.replace("Stage", "階段").replace("counts", "計數")), [])
+        # run 44 A/B: "0…4095." vs "0…4095。" is the same number; a tag translated away is counted per occurrence
+        self.assertEqual(translate_zh_tw.check("Raw 0…4095. Next.", "Raw 值 0…4095。下一個。"), [])
+        probs = translate_zh_tw.check("[inferenced] a. [inferenced] b.", "[推論] a。[推論] b。")
+        self.assertIn("[inferenced] tag lost (2x): [inferenced]", probs)
+
 
 if __name__ == "__main__":
     unittest.main()

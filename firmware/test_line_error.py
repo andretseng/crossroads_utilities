@@ -74,6 +74,14 @@ class OnTheIdcLine(unittest.TestCase):
         self.assertEqual(len(check), 1, rows)
         self.assertIn("line_error.py", check[0])
         self.assertIn(f"{IDC} --at da=<value> ia=<value>", check[0])
+        # the numbers are already in the output: one measured sum, three different changes (a model that never runs the command still sees them)
+        battery = [s for s in rows if s.startswith("LINE ERROR ")]
+        self.assertEqual(len(battery), 1, rows)
+        self.assertIn("sum 0.3", battery[0]); self.assertNotIn("measured sum", battery[0])
+        self.assertIn("ia, ib, ic + 0.1: change 0;", battery[0])
+        self.assertIn("ia, ib, ic + 0.1: change 0.03;", battery[0])
+        self.assertIn("only ic + 0.3: change -0.03.", battery[0])
+        self.assertNotIn("0.5*", battery[0])
 
 
 if __name__ == "__main__":

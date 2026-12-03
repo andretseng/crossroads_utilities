@@ -55,6 +55,17 @@ def pages_of(pdf: Path) -> list[str]:
     return out[:-1] if out and not out[-1].strip() else out
 
 
+def outline(pdf: Path, limit: int = 45) -> list[str]:
+    """The numbered section headings with the page each first appears on ("p.N  8.3.1.2 Mode ..."); table-of-contents lines excluded."""
+    pages = pages_of(pdf)
+    seen, out = set(), []
+    for n, heads in sorted(headings_for(pages, list(range(1, len(pages) + 1))).items()):
+        for h in heads:
+            if h not in seen:
+                seen.add(h); out.append(f"p.{n}  {h}")
+    return out[:limit] + ([f"... {len(out) - limit} more headings"] if len(out) > limit else [])
+
+
 def blocks(page: str, pattern):
     """The matching lines with one line before and after, neighbouring matches joined; empty lines dropped, runs of blanks shortened."""
     lines = [re.sub(r" {3,}", "  ", l).strip() for l in page.split("\n")]

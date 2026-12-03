@@ -3,7 +3,7 @@ from the build's writes, says the offset is measured at run time, and gives the 
 import json, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "firmware"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "firmware"))
 import c_facts
 import adc_scale as A
 

@@ -10,7 +10,7 @@ from fractions import Fraction
 from c_unparse import Unparser, walk
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "foc"))   # FOC theory checks
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "adc12"))   # ADC count -> unit
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "periph"))   # peripheral IP detection and adapters (detect.py)
 
 REAL = ("float", "double", "long double")
 
@@ -306,13 +306,11 @@ def sensitivity(fn, source, line_of):
             shift += (f". Computed: {', '.join(firsts)} = {p} (sum {sum(p):.3g}), {', '.join(seconds)} = {q} (sum {abs(sum(q)):.3g}), c = {c}: "
                       f"adding c to every one of {', '.join(seconds)} changes the result by {by_second:.3g}, adding it to every one of "
                       f"{', '.join(firsts)} by {abs(by_first):.3g}; the result is unchanged by a common shift of one set only when the OTHER set sums to 0, "
-                      f"so it is invariant in both only when both sums are 0. At {', '.join(firsts)} = (0, 0, 0) the same c added to every one of "
-                      f"{', '.join(seconds)} changes the result by 0, not by 0.5*3*c: the change uses the operand values this line multiplies, "
-                      f"not those of another form such as 0.5 + value")
+                      f"so it is invariant in both only when both sums are 0")
             shift += clamp_sign_note(firsts, seconds)
         return (at, last, f"{fn.get('name')}() line {at}: `{render.text(left)[0]}` = sum of products ({' + '.join(f'({x})*{u}*{v}' if x != 1 else f'{u}*{v}' for x, u, v in terms)}); "
                 f"partial derivatives of the written expression, the other operands held fixed: {deriv}{shift}  [exact for a change in one operand because each operand "
-                f"enters once; so an error e in an operand changes the result by its partial derivative times e, and errors e_k in several operands by the sum of (partial derivative)*e_k; the difference between this expression and a rearranged form of it (for example with a constant added to one operand set) is not a measurement error. Which operands are measurements or commands, "
+                f"enters once; so an error e in an operand changes the result by its partial derivative times e, and errors e_k in several operands by the sum of (partial derivative)*e_k; Which operands are measurements or commands, "
                 f"and whether they change together, is not established here]")
     return None
 
@@ -516,24 +514,36 @@ def block(project, build, path, first, last):
         found = [written_sum(fn, line_of), transform_scale(fn, line_of), sensitivity(fn, text, line_of), shift_invariance(fn, text, line_of)] + strict_minimums(fn, text, line_of)
         out += [(a, f"SOURCE RELATION {s}") for a, b, s in filter(None, found) if a <= last and b >= first]
         sens = found[2]
-        if sens and sens[0] <= last and sens[1] >= first:      # Idc_A runs 11-32: the sentence did not stop "residual = dropped 0.5*sum"; a number does
+        if sens and sens[0] <= last and sens[1] >= first:      # Idc_A runs 11-34: sentences, and a CHECK command nobody ran, did not stop "residual = K*sum"; numbers in the output do
             try:
                 rel = Path(path).resolve().relative_to(Path(project).resolve())
             except ValueError:
                 rel = path
             ops = re.findall(r"d/d(\S+) =", sens[2])
+            import line_error
+            try:
+                out.append((sens[0], line_error.default_battery(str(project), build, f"{rel}:{sens[0]}", ops[0::2], ops[1::2])))
+            except (Exception, SystemExit) as e:
+                out.append((sens[0], f"LINE ERROR not computed ({str(e)[:160]})"))
             print_ops = " ".join(f"{o}=<value>" for o in ops)
-            out.append((sens[0], f"CHECK any statement of what an error, offset or residual in these operands does to this result, with numbers from the build's "
-                                 f"compiler (bench-check numbers included), before writing it: python3 {Path(__file__).resolve().parent / 'line_error.py'} {project} --build {build} "
+            out.append((sens[0], f"CHECK a formula of your own for what an error or offset in these operands does to this result before writing it: "
+                                 f"python3 {Path(__file__).resolve().parent / 'line_error.py'} {project} --build {build} "
                                  f"{rel}:{sens[0]} --at {print_ops} --error <operand>=<error> ... --claim '<your formula for the change, in these operand names>'"))
         out += probe_lines(fn, text, name, line_at(fn, line_of) or first)
         import apparent_power_check as magnitude_fact
         out += [(a, f"SOURCE RELATION {s_}") for a, b, s_ in magnitude_fact.magnitude_products(fn, text, line_of) if a <= last and b >= first]
         import divzero_fact
         out += [(a, f"SOURCE RELATION {s_}") for a, b, s_ in divzero_fact.divisions(fn, text, line_of) if a and a <= last and b >= first]
-        import adc_scale                                   # ../adc12: ADC count -> unit for the conversions in the requested lines
-        out += [(a, s_) for a, s_ in adc_scale.describe(fn, text, line_of, adc_scale.build_definition(project, build, str(path)),
-                                                          lambda: adc_scale.build_writes(project, build)) if first <= a <= last]
+        import detect                                      # ../periph: the ADC IP adapter gives ADC count -> unit for the conversions in the requested lines
+        try:
+            adc = detect.adapter(Path(project), "adc")
+        except detect.Unsupported as e:
+            adc = None
+            if "ADC" in text:
+                out.append((line_at(fn, line_of) or first, f"ADC SCALE not established: {e}"))
+        if adc:
+            out += [(a, s_) for a, s_ in adc.describe(fn, text, line_of, adc.build_definition(project, build, str(path)),
+                                                       lambda: adc.build_writes(project, build)) if first <= a <= last]
     try:
         cut = open_block(Path(path).read_text(encoding="utf-8", errors="replace"), first, last)
     except OSError:

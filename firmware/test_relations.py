@@ -186,7 +186,7 @@ class CommonShiftExample(unittest.TestCase):
         row = relations.sensitivity(fn, src, line_of)
         self.assertIn("changes the result by 0.03", row[2])
         self.assertIn("invariant in both only when both sums are 0", row[2])
-        self.assertIn("changes the result by 0, not by 0.5*3*c", row[2])
+        self.assertNotIn("0.5", row[2].split("; if ")[0])    # agy 2026-12-03: a negated "not 0.5*..." example primed the 0.5*sum error it meant to stop
 
 if __name__ == "__main__":
     unittest.main()

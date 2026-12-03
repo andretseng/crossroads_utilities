@@ -1,0 +1,9 @@
+[project]
+name = "utilities"
+version = "0.1.0"
+description = "Deterministic firmware/FOC/ADC/doc evidence tools used by the evidence profile (stdlib only; clang, tiarmclang, sysconfig are external programs)"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.uv]
+package = false

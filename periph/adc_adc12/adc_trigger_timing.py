@@ -22,8 +22,8 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-FIRMWARE = HERE.parent / "firmware"
-sys.path.insert(0, str(HERE.parent / "ledger"))
+FIRMWARE = HERE.parent.parent / "firmware"
+sys.path.insert(0, str(HERE.parent.parent / "ledger"))
 RUNTIME = r"period|CMPCS|CMPC\b|compareC|TriggerSource|TriggerEventPrescale|ADCTrigger|SOC_|clockDivider|counterMode|sampleWindow|Prescaler"
 
 

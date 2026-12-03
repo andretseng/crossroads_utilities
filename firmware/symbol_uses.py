@@ -30,8 +30,8 @@ def code_of(line: str) -> str:
     return re.sub(r"/\*.*?\*/", "", re.sub(r"//.*", "", line)).strip()
 
 
-def uses_in(ast, names: set, this_file: str):
-    """[(symbol, function, file, line)] for compiled references to `names`."""
+def uses_in(ast, names: set | None, this_file: str):
+    """[(symbol, function, file, line)] for compiled references to `names` (every reference when names is None)."""
     out = []
     last_file = this_file
     line_maps = {}
@@ -52,7 +52,7 @@ def uses_in(ast, names: set, this_file: str):
             if n.get("kind") in ("DeclRefExpr", "MemberExpr"):
                 nm = ((n.get("referencedDecl") or {}).get("name")
                       if n.get("kind") == "DeclRefExpr" else n.get("name"))
-                if nm in names:
+                if names is None or nm in names:
                     use_loc = begin.get("expansionLoc") or begin  # macro use: invocation site
                     file = Path(use_loc.get("file") or begin.get("file") or node_file).resolve()
                     if use_loc.get("line") is not None:
@@ -70,6 +70,56 @@ def uses_in(ast, names: set, this_file: str):
     for n in ast:
         walk(n, None, None)
     return out
+
+
+CACHE = Path.home() / ".cache" / "utilities" / "symbol_uses"
+CACHE_VERSION = "1"
+
+
+def deps_key(builddir: Path, src: Path, ac: str, af) -> str | None:
+    """A key for this translation unit's reference index: compiler, flags, and the size and mtime of every file its dependency
+    file (.d) of this build lists. None when no .d names this source (then nothing is cached). 2026-12-03: every call dumped and
+    parsed the AST of all 41 files again (54 s per call in the Idc_A runs)."""
+    import hashlib
+    for dep in builddir.rglob(src.stem + ".d"):
+        try:
+            content = dep.read_text(errors="replace").replace("\\\n", " ")
+        except OSError:
+            continue
+        first = next((row for row in content.splitlines() if ":" in row and not row.lstrip().startswith("#")), "")
+        files = [Path(t) if Path(t).is_absolute() else builddir / t for t in first.split(":", 1)[1].split()] if ":" in first else []
+        if not any(f.resolve() == src.resolve() for f in files if f.suffix == ".c"):
+            continue
+        stamp = []
+        for f in files:
+            try:
+                st = f.stat()
+            except OSError:
+                return None
+            stamp.append((str(f.resolve()), st.st_mtime_ns, st.st_size))
+        return hashlib.sha256(json.dumps([CACHE_VERSION, ac, af, str(src.resolve()), sorted(stamp)]).encode()).hexdigest()
+    return None
+
+
+def tu_uses(project: Path, build: str, builddir: Path, src: Path, rel: str) -> list:
+    """Every compiled reference in this translation unit as [(name, function, file, line)], from the cache when its files did not change."""
+    comp, flags = project_facts.compile_command(project, build, source=rel if not rel.startswith("/") else src.name)
+    ac, af, backend = platforms.ast_compiler(comp, flags)
+    key = deps_key(builddir, src, ac, af)
+    path = CACHE / f"{key}.json" if key else None
+    if path and path.is_file():
+        try:
+            return [tuple(x) for x in json.loads(path.read_text())]
+        except (OSError, ValueError):
+            pass
+    ast = c_facts._parse_concatenated_json(c_facts.run_ast_dump(ac, af, str(src), "", builddir))
+    found = uses_in(ast, None, str(src))
+    if path:
+        CACHE.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(f".{__import__('os').getpid()}.tmp")
+        tmp.write_text(json.dumps(found))
+        tmp.replace(path)
+    return found
 
 
 def main(argv=None) -> int:
@@ -94,13 +144,13 @@ def main(argv=None) -> int:
         except ValueError:
             rel = str(src)
         try:
-            comp, flags = project_facts.compile_command(project, a.build, source=rel if not rel.startswith("/") else src.name)
-            ac, af, backend = platforms.ast_compiler(comp, flags)
-            ast = c_facts._parse_concatenated_json(c_facts.run_ast_dump(ac, af, str(src), "", builddir))
+            refs = tu_uses(project, a.build, builddir, src, rel)
         except Exception as e:
             print(f"symbol_uses: skipped {src.name}: {str(e)[:120]}", file=sys.stderr); continue
         scanned += 1
-        for nm, fn, file, ln in uses_in(ast, names, str(src)):
+        for nm, fn, file, ln in refs:
+            if nm not in names:
+                continue
             lines = Path(file).read_text(errors="replace").splitlines()
             found.append({"symbol": nm, "function": fn, "file": file, "line": ln, "code": code_of(lines[ln - 1]) if 1 <= ln <= len(lines) else ""})
     uniq, keys = [], set()

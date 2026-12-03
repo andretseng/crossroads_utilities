@@ -1,38 +1,19 @@
 #!/usr/bin/env python3
-"""compare_context.py: when source lines shown by firmware_facts.py write an MCPWM compare value, give the output-action result with them,
-so a compare count is not read as a duty (2026-12-01, Idc_A runs: `compare/P = duty` was assumed; the action settings were never asked for).
-
-One family only: TI MCPWM DriverLib `DL_MCPWM_setCounterCompare*Value(base, DL_MCPWM_COUNTER_COMPARE_<n><A|B>, VALUE)` with SysConfig's
-internalConnections.dot. Any other compare API gets no block (nothing is claimed). Configured instances are listed as candidates: which one a
-handle drives is not established here. Standard library only."""
+"""compare_context.py: chip-neutral part of the compare-write context (2026-12-01, Idc_A runs: `compare/P = duty` was assumed; the action
+settings were never asked for). The PWM IP adapter (utilities/periph/<ip>/compare_adapter.py, e.g. pwm_mcpwm) finds the compare writes and
+the configured output actions; this module traces the casts and limits before the write and renders the HARDWARE CONTEXT lines.
+Standard library only."""
 from __future__ import annotations
 
 import re
 import sys
 from pathlib import Path
 
-import syscfg_graph as G
-
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "foc"))   # FOC theory checks
 
-CALL = re.compile(r"\bDL_MCPWM_setCounterCompare\w*Value\s*\(([^;]*?)DL_MCPWM_COUNTER_COMPARE_(\d)([A-D])\s*,\s*([^;]*?)\)\s*;", re.S)
 TERM = re.compile(r"([+-]) ([\d.]+)\*(Cmp\w+)/P")
 
 
-def is_compare_call(name: str) -> bool:
-    """Return True when a call name matches a compare-write API handled by this module."""
-    return bool(re.match(r"^DL_MCPWM_setCounterCompare\w*Value$", name or ""))
-
-
-def compare_writes(code: str) -> dict[tuple[str, str], list[str]]:
-    """{(output number, compare letter): value expressions} of the compare writes in this code (comments removed first)."""
-    code = re.sub(r"//[^\n]*|/\*.*?\*/", " ", code, flags=re.S)
-    out: dict[tuple[str, str], list[str]] = {}
-    for m in CALL.finditer(code):
-        value = " ".join(m.group(4).split())
-        if value not in out.setdefault((m.group(2), m.group(3)), []):
-            out[(m.group(2), m.group(3))].append(value)
-    return out
 
 
 def with_equal_compares(fraction: str) -> str | None:
@@ -47,30 +28,16 @@ def with_equal_compares(fraction: str) -> str | None:
     return m.group(1) + (f" {'+' if k > 0 else '-'} {abs(k):g}*C/P" if k else "")
 
 
-def candidates(rows: list[str], nodes: dict, edges: list) -> list[dict]:
-    found = []
-    for var, name, block in G.instances(rows):
-        prefix = next((x for x in (block, block[1:], block[2:]) if x and any(n.startswith(x + "_AQ_") for n in nodes)), "")
-        if not prefix:
-            continue
-        mode = next((m.group(1) for l in rows if (m := re.match(rf'^\s*{re.escape(var)}\..*counterMode\s*=\s*"([^"]+)"', l))), "")
-        outputs = {}
-        for node, label in sorted(nodes.items()):
-            if node.startswith(prefix + "_AQ_") and "CountUp" in label:
-                outputs[node[len(prefix) + 4:]] = {"node": node, "actions": label.split(" / ", 1)[-1], "fraction": G.high_fraction(label, mode),
-                                                  "routes": [f"{e['to']} [{e['label']}]" for e in edges if e["from"] == node and e["label"]]}
-        found.append({"instance": var, "name": name, "block": block, "mode": mode, "outputs": outputs})
-    return found
-
 
 def base_of(expr: str) -> str:
     """`a->b[i]` and `a->b[0]` name the same array: subscripts and blanks removed."""
     return re.sub(r"\[[^\]]*\]|\s", "", expr)
 
 
-def chain_rows(rows: list[dict], values: list[str]) -> list[dict]:
-    """The assignments before the first compare write that give these values: writes to the same array or member, and the locals they use."""
-    first = min((r["line"] for r in rows if r["what"] == "call" and CALL.search(r["full"] + ";")), default=None)
+def chain_rows(rows: list[dict], values: list[str], is_write) -> list[dict]:
+    """The assignments before the first compare write (is_write(call text) from the PWM IP adapter) that give these values: writes to the
+    same array or member, and the locals they use."""
+    first = min((r["line"] for r in rows if r["what"] == "call" and is_write(r["full"] + ";")), default=None)
     before = [r for r in rows if r["what"] in ("write", "set") and (first is None or r["line"] < first)]
     wanted = {base_of(v) for v in values}
     used: dict[int, dict] = {}
@@ -101,7 +68,7 @@ def chain_rows(rows: list[dict], values: list[str]) -> list[dict]:
             wanted |= set(re.findall(r"(?<![\w.>])[A-Za-z_]\w*(?![\w(])(?!\s*(?:->|\.|\())", parts[-1]))
 
 
-def limit_lines(project: Path, build: str, group: dict) -> list[str]:
+def limit_lines(project: Path, build: str, group: dict, is_write) -> list[str]:
     """Casts and limits between the software value and the compare write, from the compiled function that holds the write."""
     values = list(dict.fromkeys(v for found in group["writes"].values() for v in found))
     name = group.get("function")
@@ -114,7 +81,7 @@ def limit_lines(project: Path, build: str, group: dict) -> list[str]:
         rows = func_actions.actions(fn, text, c_facts._make_offset_to_line(text), locals_too=True)
     except (Exception, SystemExit) as e:
         return [f"  casts and limits before the compare write in {name}() are not established ({str(e)[:100]})"]
-    found = chain_rows(rows, values)
+    found = chain_rows(rows, values, is_write)
     if not found:
         return [f"  {name}() assigns nothing to `{'`, `'.join(values)}` before the write: where the value comes from is not established here"]
     source = text.splitlines()
@@ -124,6 +91,32 @@ def limit_lines(project: Path, build: str, group: dict) -> list[str]:
         out.append(f"    line {r['line']}: {r['full']}" + (f"   under: {under}" if under else ""))
     return out + ["    The value written is what remains after all of these; no single line gives it, and a relation to the software input holds only "
                   "where none of the limits changes the value. Writes inside called functions, other functions or interrupts are not listed."]
+
+
+def application_lines(project: Path, build: str, api, ip: str) -> list[str]:
+    """RUNTIME WRITES: every compiled call of this IP's setter API outside the generated init (syscfg/), so a runtime change of period,
+    compare, trigger, dead band or actions is seen with the compare write (replaces the harness gate that forced overwrite_trace.py)."""
+    import overwrite_trace
+    try:
+        rows, failed = overwrite_trace.application_calls(project, build, api, limit=80)
+    except Exception as e:
+        return [f"RUNTIME WRITES ({ip}) not established: {str(e)[:120]}"]
+    head = (f"RUNTIME WRITES ({ip}): calls of /{api.pattern}/ in compiled application code outside the generated syscfg/ init"
+            + (f" ({failed} file(s) could not be scanned)" if failed else "") + ". Each one may change the generated configuration, at "
+            "application init or while running; which instance a handle names and when each function runs (call_chain.py / when_runs.py) are not established here:")
+    if not rows:
+        return [head, "  none found"]
+    out, by_fn = [head], {}
+    for r in rows:
+        if "more" in r:
+            continue
+        fn = f"{r['function']}()" if r.get("function") else "file scope"
+        by_fn.setdefault((fn, Path(r["file"]).name), {}).setdefault(r["name"], []).append(r["line"])
+    for (fn, file), calls in by_fn.items():
+        out.append(f"  {fn} ({file}): " + "; ".join(f"{name} at line {', '.join(map(str, lines))}" for name, lines in calls.items()))
+    if rows and "more" in rows[-1]:
+        out.append(f"  ... {rows[-1]['more']} more calls: overwrite_trace.py PROJECT --build B 'REGEX' lists them with their arguments")
+    return out
 
 
 def lines_for_groups(groups: list[dict], cands: list[dict], dot: str) -> list[str]:
@@ -150,24 +143,10 @@ def lines_for_groups(groups: list[dict], cands: list[dict], dot: str) -> list[st
     out.append("  Scope: 0 < C < P, output-action stage only (NOT physical upper-switch duty), before dead-band, trip and software force, and subject to integer compare quantization (e.g. int16_t cast: in the high-fraction formulas above one count of C moves the fraction by 1/P; a C cast truncates toward zero, so for a non-negative value it lowers C by 0 to <1 count, an error of one sign only, never +-half a count); generated or runtime settings (such as period/prescaler changes) are not checked here; the switch or current this drives needs the circuit.")
     import half_bridge_average
     out.append(half_bridge_average.SENTENCE)
+    out.append(half_bridge_average.measured_sum_note())
     return out
 
 
 def lines_for(writes: dict, cands: list[dict], dot: str, where: str = "in the requested lines") -> list[str]:
     groups = [{"writes": writes, "where": where}] if writes else []
     return lines_for_groups(groups, cands, dot)
-
-
-def block(project: Path, build: str, code: str | list[dict]) -> list[str]:
-    """The context lines for this code (or per-region dicts), or [] when it writes no supported compare value."""
-    items = [{"code": code, "where": "in the requested lines", "expanded": None}] if isinstance(code, str) else code
-    groups = [{**item, "writes": w} for item in items if (w := compare_writes(item["code"]))]
-    if not groups:
-        return []
-    limits = [line for g in groups for line in limit_lines(project, build, g)]
-    dot = next(iter(sorted((project / build).rglob("internalConnections.dot"))), None)
-    cfg = next(iter(sorted(x for x in project.glob("**/*.syscfg") if not {"Debug", "Release"} & set(x.parts))), None)
-    if not dot or not cfg:
-        return lines_for_groups(groups, [], "") + limits
-    nodes, edges = G.parse(dot)
-    return lines_for_groups(groups, candidates(cfg.read_text(errors="replace").splitlines(), nodes, edges), dot.name) + limits

@@ -98,7 +98,7 @@ def _field_index(ast) -> tuple[dict, dict]:
                             if r:
                                 return r
                 alias[n["id"]] = find(n.get("inner"))
-            for v in n.values():
+            for v in n.get("inner") or []:              # declarations nest only in "inner" (walking every value took 41 s of 146 s)
                 walk(v)
         elif isinstance(n, list):
             for v in n:
@@ -216,34 +216,38 @@ def flag_values(rows: list[dict]) -> bool:
     return len(vals) > 1
 
 
+_EVALUATORS: dict = {}
+
+
 def _eval(project: Path, build: str, file: str, line: int, expr: str):
-    """Compiler value of `expr` as seen at file:line, or None."""
+    """Compiler value of `expr` as seen at file:line, or None (in-process `c_eval.py --at`, see c_eval.Evaluator)."""
+    import c_eval
     try:
         rel = Path(file).resolve().relative_to(project).as_posix()
     except ValueError:
         rel = file
-    p = subprocess.run([sys.executable, str(HERE / "c_eval.py"), str(project), "--build", build, "--at", f"{rel}:{line}", expr, "--json"],
-                       capture_output=True, text=True, timeout=300)
-    if p.returncode != 0:
-        return None
-    try:
-        r = json.loads(p.stdout)["results"][0]
-        return r.get("value")
-    except (ValueError, KeyError, IndexError):
-        return None
+    ev = _EVALUATORS.setdefault((str(project), build), c_eval.Evaluator(project, build))
+    from linked_resources import resolve_in_project
+    path = resolve_in_project(project, rel) or Path(file)
+    return ev.value(rel, path, line, expr)
 
 
 def _emit_compare_context(project: Path, build: str, argv_rec: list[str], uniq: list[dict], ledger, me: str) -> list[str]:
-    """When matched calls include compare writes supported by compare_context, compute and record HARDWARE CONTEXT."""
-    import compare_context
-    cmp_rows = [r for r in uniq if r["kind"] == "call" and compare_context.is_compare_call(r["name"])]
+    """When matched calls include compare writes of the project's PWM IP adapter, compute and record HARDWARE CONTEXT."""
+    import firmware_facts
+    try:
+        pwm = firmware_facts._pwm_adapter(project)
+    except Exception as e:
+        return [f"HARDWARE CONTEXT not established: {str(e)[:400]}"]
+    if not pwm:
+        return []
+    cmp_rows = [r for r in uniq if r["kind"] == "call" and pwm.is_compare_call(r["name"])]
     if not cmp_rows:
         return []
     spans: dict[tuple[str, str], list[int]] = {}
     for r in cmp_rows:
         spans.setdefault((r["file"], r.get("function", "")), []).append(int(r["line"]))
     cites = [f"{f}:{min(ls)}-{max(ls)}" for (f, _fn), ls in spans.items()]
-    import firmware_facts
     ctx = firmware_facts.hardware_context(project, build, cites)
     if ctx:
         ctx_text = "\n".join(ctx)
@@ -252,6 +256,56 @@ def _emit_compare_context(project: Path, build: str, argv_rec: list[str], uniq: 
         if fid:
             ctx[0] = f"[{fid}] {ctx[0]}"
     return ctx
+
+
+CACHE = Path.home() / ".cache" / "utilities" / "overwrite_trace"
+
+
+def tu_writers(project: Path, build: str, builddir: Path, src: Path, rel: str) -> list:
+    """Every setter row of this translation unit (writers_in with a pattern that matches every name), from the cache when none of
+    its files changed (key: symbol_uses.deps_key). The caller filters by its pattern; every row's name was matched by the same test."""
+    import c_facts, platforms, project_facts, symbol_uses
+    comp, flags = project_facts.compile_command(project, build, source=rel if not rel.startswith("/") else src.name)
+    ac, af, _backend = platforms.ast_compiler(comp, flags)
+    key = symbol_uses.deps_key(builddir, src, ac, af)
+    path = CACHE / f"{key}.json" if key else None
+    if path and path.is_file():
+        try:
+            return json.loads(path.read_text())
+        except (OSError, ValueError):
+            pass
+    ast = c_facts._parse_concatenated_json(c_facts.run_ast_dump(ac, af, str(src), "", builddir))
+    found = writers_in(ast, "", str(src))
+    if path:
+        CACHE.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(f".{__import__('os').getpid()}.tmp")
+        tmp.write_text(json.dumps(found))
+        tmp.replace(path)
+    return found
+
+
+def application_calls(project: Path, build: str, api: "re.Pattern[str]", limit: int = 20) -> tuple[list[dict], int]:
+    """Calls whose name matches `api` in compiled sources outside the build's generated syscfg/ folder: the writes the
+    application makes after (or instead of) the generated init. Returns (rows, files that could not be scanned)."""
+    import c_facts, call_chain, project_facts
+    builddir, _ = c_facts.resolve_build(project_facts, project, build)
+    rows, failed = [], 0
+    for src in (s for s in call_chain.build_sources(project, builddir) if s.suffix == ".c" and "syscfg" not in s.parts):
+        try:
+            rel = src.relative_to(project).as_posix()
+        except ValueError:
+            rel = str(src)
+        try:
+            found = tu_writers(project, build, builddir, src, rel)
+        except Exception:
+            failed += 1; continue
+        rows += [r for r in found if r["kind"] == "call" and api.search(r["name"])]
+    seen, uniq = set(), []                      # a header's inline function appears once per translation unit that includes it
+    for r in sorted(rows, key=lambda r: (r["file"], r["line"], r["name"])):
+        if (k := (r["file"], r["line"], r["name"])) not in seen:
+            seen.add(k); uniq.append(r)
+    rows = uniq
+    return rows[:limit] + ([{"more": len(rows) - limit}] if len(rows) > limit else []), failed
 
 
 def main(argv=None) -> int:
@@ -279,13 +333,12 @@ def main(argv=None) -> int:
         except ValueError:
             rel = str(src)
         try:
-            comp, flags = project_facts.compile_command(project, a.build, source=rel if not rel.startswith("/") else src.name)
-            ac, af, _backend = platforms.ast_compiler(comp, flags)
-            ast = c_facts._parse_concatenated_json(c_facts.run_ast_dump(ac, af, str(src), "", builddir))
+            found = tu_writers(project, a.build, builddir, src, rel)
         except Exception as e:
             skipped.append(f"{src.name}: {str(e)[:120]}"); continue
         scanned += 1
-        rows.extend(writers_in(ast, a.prop_regex, str(src)))
+        rx = re.compile(a.prop_regex, re.I)
+        rows.extend(r for r in found if rx.search(r["name"][1:] if r["kind"] == "assign" and r["name"].startswith("*") else r["name"]))
     uniq, keys = [], set()
     for r in sorted(rows, key=lambda x: (x["file"], x["line"], x["name"], x["kind"])):
         k = (r["file"], r["line"], r["name"], r["kind"], r["text"], r.get("container"))

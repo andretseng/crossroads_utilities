@@ -652,6 +652,29 @@ def part_documents(project, builds, roots=DOC_ROOTS):
 
 
 
+def document_outlines(parts: list[str]) -> list[str]:
+    """Section headings and pages of each listed PDF, so the pages that describe a feature are known from the start
+    (replaces the harness gate that forced a pdf_facts.py read): read one with `pdf_facts.py PDF pages N`."""
+    import importlib, sys as _sys
+    _sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "notes"))
+    try:
+        pdf_facts = importlib.import_module("pdf_facts")
+    except Exception:
+        return []
+    out = []
+    for line in parts:
+        part, _, files = line[2:].partition(": ")
+        for f in (x.strip() for x in files.split("; ") if x.strip().endswith(".pdf")):
+            try:
+                heads = pdf_facts.outline(Path(f))
+            except Exception as e:
+                out += ["", f"## Outline of {Path(f).name} ({part}): not available ({str(e)[:80]})"]; continue
+            out += ["", f"## Outline of {Path(f).name} ({part}): section headings and their first page. Read a section with "
+                        f"`python3 /home/andre/utilities/notes/pdf_facts.py {f} pages N` (up to 6 pages, `--grep` to narrow) before describing that feature"]
+            out += [f"- {h}" for h in heads] or ["- no numbered headings found: use `pdf_facts.py PDF find REGEX`"]
+    return out
+
+
 def render(project, headers, builds, related):
     out = [f"# Project facts: {project.name}", "", f"Project: {project}", ""]
     out.append("Read these instead of searching. Values come from the build's own files; comments and README are claims.")
@@ -663,6 +686,7 @@ def render(project, headers, builds, related):
     parts = part_documents(project, builds)
     if parts:
         out += ["", "## Part documents (PDF file names that contain a part name of this project; read the datasheet with notes/pdf_facts.py before describing a part)"] + parts
+        out += document_outlines(parts)
     out += ["", "## Related projects (facts from sibling .cproject files; no flash recommendation)"]
     out += [f"- {item['project']}: device {', '.join(item['devices']) or 'none'}; core {', '.join(item['cores']) or 'none'}"
             for item in related] or ["- none detected"]

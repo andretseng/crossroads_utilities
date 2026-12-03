@@ -22,8 +22,8 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / "firmware"))
-sys.path.insert(0, str(HERE.parent / "ledger"))
+sys.path.insert(0, str(HERE.parent.parent / "firmware"))
+sys.path.insert(0, str(HERE.parent.parent / "ledger"))
 
 READ = "DL_ADC_readResult"
 BITS = 12

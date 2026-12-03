@@ -39,3 +39,18 @@ class Pdf(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Outline(unittest.TestCase):
+    """2026-12-03: project_facts prints this outline instead of a harness gate forcing a datasheet read."""
+    def test_headings_once_with_first_page_and_no_toc_lines(self):
+        import pdf_facts as P
+        pages = ["1 Features\nx", "Contents  8.3 Feature Description ........ 14", "8.3 Feature Description\ntext", "8.3 Feature Description\n8.3.1 Mode Pin\n"]
+        orig = P.pages_of
+        P.pages_of = lambda pdf: pages
+        try:
+            out = P.outline(Path("/x.pdf"))
+        finally:
+            P.pages_of = orig
+        # single-number headings ("1 Features") are not headings to headings_for (its rule, unchanged)
+        self.assertEqual(out, ["p.3  8.3 Feature Description", "p.4  8.3.1 Mode Pin"])

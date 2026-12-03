@@ -3,6 +3,10 @@
 
 Usage:
   python3 translate_zh_tw.py INPUT.md [--out OUTPUT.md] [--keep TERM1,TERM2] [--model MODEL] [--dry-run]
+  python3 translate_zh_tw.py --check EN.md ZH.md     # deterministic: numbers, code, quotes, tags kept? exit 3 if not
+
+The answer is sent in chunks (split at blank lines), so a long report does not hit the timeout or the output limit.
+Quoted tool/datasheet excerpts ("...") stay in English: they are evidence, compared word for word.
 
 Standard library only. Reads API key from /home/andre/.config/omlx/key (or OMLX_API_KEY env).
 """
@@ -22,11 +26,13 @@ sys.path.insert(0, str(HERE))
 import tw_wording  # noqa: E402
 
 DEFAULT_ENDPOINT = os.environ.get("OMLX_BASE_URL", "http://dreammaker.tail1f5a73.ts.net:8000/v1")
-DEFAULT_MODEL = os.environ.get("TRANSLATE_MODEL", "Inkling-2-Mini-oQ4e-mtp")
+# the model already loaded for the run (dreammaker runs one model at a time; a second model would evict it)
+DEFAULT_MODEL = os.environ.get("TRANSLATE_MODEL", "Qwen3.8-Flash-Next-oQ4e-mtp")
+CHUNK_CHARS = 3000
 DEFAULT_KEY_PATH = Path.home() / ".config/omlx/key"
 
 # Acronyms, peripheral/protocol names, and inline tags kept verbatim in English.
-# Normal English engineering nouns (firmware, hardware, duty, offset, clamp, etc.) are NOT listed here so they translate into natural Taiwan Chinese.
+# Acronyms masked for the translator. Engineering terms (duty, offset, clamp, dead time ...) stay English through the prompt rule 2 (user 2026-12-03).
 KEEP_TERMS = (
     "ISR", "PWM", "ADC", "DMA", "FOC", "SVM", "SVGEN", "MCPWM", "ePWM",
     "SysConfig", "GPIO", "UART", "SPI", "I2C", "CAN", "MCAN", "LSB", "MSB",
@@ -68,6 +74,10 @@ def build_keep_pattern() -> re.Pattern[str]:
         r"\[F\d+\]",                                            # fact IDs
         r"[\w./-]+\.(?:c|h|cc|cpp|hpp|syscfg|md|py):\d+(?:-\d+)?",  # file:line
         r"https?://\S+",                                        # URLs
+        r'"[^"\n]{12,}"',                                       # quoted tool/datasheet excerpts (evidence, kept verbatim)
+        r"\b[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]*[A-Za-z0-9]\b",  # bare identifiers: snake_case, Idc_A, d_k
+        r"\b[a-z]+[A-Z][A-Za-z0-9]*\b",                         # camelCase
+        r"\b[A-Z][A-Z0-9]*[0-9][A-Z0-9]*\b",                    # ALLCAPS with digits: MCPWM4, ADCIN5
     ]
     return re.compile("|".join(parts))
 
@@ -106,6 +116,18 @@ def normalize_zh_tw(text: str) -> str:
     return "".join(out)
 
 
+def chunks(masked: str, limit: int = CHUNK_CHARS) -> list[str]:
+    """Split at blank lines into pieces of at most about `limit` characters (a longer paragraph stays whole)."""
+    out, cur = [], ""
+    for para in re.split(r"(?<=\n\n)", masked):
+        if cur and len(cur) + len(para) > limit:
+            out.append(cur); cur = ""
+        cur += para
+    if cur:
+        out.append(cur)
+    return out
+
+
 def missing_placeholders(masked: str, translated: str) -> list[str]:
     """Return any [[KEEP_N]] tokens present in masked that are missing from translated."""
     expected = set(re.findall(r"\[\[KEEP_\d+\]\]", masked))
@@ -129,8 +151,8 @@ def call_translator(masked_text: str, endpoint: str, model: str, extra_terms: li
     system_prompt = (
         "You are a technical English-to-Traditional-Chinese (Taiwan, zh-TW) translator for embedded firmware reports.\n"
         "Rules:\n"
-        "1. Translate ALL English prose and Markdown headings (e.g. Abstract -> 摘要, Detailed Analysis -> 詳細分析, Cautions & Open Items -> 注意事項與待確認項目) into clear, natural Traditional Chinese (Taiwan).\n"
-        "2. Do NOT leave ordinary English words (such as firmware, hardware, duty, offset, clamp, snapshot, driver, build, period, not established) untranslated inside Chinese sentences; translate them into standard Taiwan engineering terms (韌體、硬體、佔空比、偏移量、限幅、快照、驅動器、建置、週期、未確立).\n"
+        "1. Translate the English prose and Markdown headings (e.g. Abstract -> 摘要, Detailed Analysis -> 詳細分析, Cautions & Open Items -> 注意事項與待確認項目) into clear, natural Traditional Chinese (Taiwan).\n"
+        "2. Keep engineering terminology in English inside the Chinese sentence (for example duty, offset, clamp, dead time, compare value, counter, trigger, shadow register, sample window, gain, scale factor, common mode, bus current, phase current, back-EMF, Plant, Phase Margin, firmware build); translate the connecting prose, explanations and headings into natural Taiwan Chinese.\n"
         "3. Keep EVERY [[KEEP_N]] placeholder EXACTLY as written (do not translate, drop, or renumber).\n"
         f"4. Keep ONLY these acronyms/tags and C/macro identifiers (ALL_CAPS, snake_case, camelCase) verbatim in English: {keep_list}.\n"
         "5. Do NOT add, omit, or alter any numbers, formulas, file paths, or technical claims.\n"
@@ -166,15 +188,58 @@ def translate_text(
     masked, originals = protect(text, extra_terms=extra_terms)
     if dry_run:
         return normalize_zh_tw(restore(masked, originals))
-    translated = call_translator(masked, endpoint=endpoint, model=model, extra_terms=extra_terms)
-    missing = missing_placeholders(masked, translated)
-    if missing:
-        raise RuntimeError(f"translator dropped placeholders: {', '.join(missing[:10])}")
-    return normalize_zh_tw(restore(translated, originals))
+    parts = []
+    for i, piece in enumerate(chunks(masked)):
+        if not re.sub(r"\[\[KEEP_\d+\]\]|\W", "", piece):      # nothing to translate (code, math, tables of identifiers)
+            parts.append(piece); continue
+        for attempt in (1, 2):
+            out = call_translator(piece, endpoint=endpoint, model=model, extra_terms=extra_terms, timeout=600)
+            missing = missing_placeholders(piece, out)
+            if not missing:
+                break
+            if attempt == 2:
+                raise RuntimeError(f"chunk {i + 1}: translator dropped placeholders twice: {', '.join(missing[:10])}")
+        parts.append(out.rstrip("\n") + piece[len(piece.rstrip("\n")):])   # keep the blank lines between chunks
+    return normalize_zh_tw(restore("".join(parts), originals))
+
+
+def check(en: str, zh: str) -> list[str]:
+    """What the translation changed that it must not: numbers, code blocks, inline code, quoted excerpts, [inferenced] tags,
+    heading count. Deterministic; an empty list means nothing was lost or added."""
+    from collections import Counter
+    problems = []
+    def bag(rx, t):
+        return Counter(re.findall(rx, t))
+    for label, rx in (("code block", r"```[\s\S]*?```"), ("inline code", r"`[^`\n]+`"), ("quoted excerpt", r'"[^"\n]{12,}"'),
+                      ("[inferenced] tag", r"\[inferenced\]")):
+        a, b = bag(rx, en), bag(rx, zh)
+        for k, n in (a - b).items():
+            problems.append(f"{label} lost ({n}x): {k[:80]}")
+        for k, n in (b - a).items():
+            problems.append(f"{label} added ({n}x): {k[:80]}")
+    strip = lambda t: re.sub(r"```[\s\S]*?```|`[^`\n]+`", " ", t)
+    num = r"(?<![\w.])[-−]?\d+(?:\.\d+)?(?!\w)(?!\.\d)"      # a sentence period after a number is not a decimal point
+    a, b = bag(num, strip(en)), bag(num, strip(zh))
+    for k, n in (a - b).items():
+        problems.append(f"number lost ({n}x): {k}")
+    for k, n in (b - a).items():
+        problems.append(f"number added ({n}x): {k}")
+    ha, hb = len(re.findall(r"(?m)^#{1,6} ", en)), len(re.findall(r"(?m)^#{1,6} ", zh))
+    if ha != hb:
+        problems.append(f"headings: {ha} in English, {hb} in translation")
+    return problems
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="translate_zh_tw.py")
+    if argv is None:
+        argv = sys.argv[1:]
+    if argv[:1] == ["--check"]:
+        if len(argv) != 3:
+            print("usage: translate_zh_tw.py --check EN.md ZH.md", file=sys.stderr); return 2
+        probs = check(Path(argv[1]).read_text(encoding="utf-8"), Path(argv[2]).read_text(encoding="utf-8"))
+        print("\n".join(probs) if probs else "translation check: numbers, code, quoted excerpts, tags and headings all kept")
+        return 3 if probs else 0
     p.add_argument("input_file", help="Path to English markdown file (e.g. /tmp/answer_en.md)")
     p.add_argument("--out", help="Optional output file path (defaults to stdout)")
     p.add_argument("--keep", default="", help="Comma-separated extra English terms to keep verbatim")

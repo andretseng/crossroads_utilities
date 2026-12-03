@@ -255,13 +255,11 @@ def constant_folds(project, build, rel, source_path, lines, function_names, comp
             candidates.append((line,start,end,expr.strip()))
     # Ask c_eval about candidate AST expressions, then retain maximal successful spans. A
     # variable-dependent parent can fail while a constant subexpression within it can still fold.
-    evaluated=[]; cache={}
+    evaluated=[]
+    import c_eval
+    ev=c_eval.Evaluator(project,build)                       # in-process `c_eval.py --at` (see c_eval.Evaluator)
     def evaluate(line,expr):
-        key=(line,expr)
-        if key not in cache:
-            rc,data,_err=tool("c_eval.py",project,"--build",build,"--source",rel,"--at",f"{rel}:{line}",expr,"--json")
-            cache[key]=data["results"][0]["value"] if rc==0 and data and data.get("results") else None
-        return cache[key]
+        return ev.value(rel,source_path,line,expr)
     blocked=[]
     for line,start,end,expr in sorted(set(expression_roots)):
         if evaluate(line,expr) is None: blocked.append((line,start,end))
@@ -612,8 +610,12 @@ def _context_groups_for(project: Path, build: str, facts: dict, path: Path, rel:
     asked = [fn for fn in funcs if re.sub(r"\breturn\s*;|[{}\s]", "", "".join(blank[max(first, fn[1]) - 1:min(last, fn[2])]))]
     funcs = asked or funcs
     if len(funcs) > 1:
+        try:
+            pwm = _pwm_adapter(project)
+        except Exception:
+            pwm = None
         with_cmp = [fn for fn in funcs if (min(last, fn[2]) - max(first, fn[1]) + 1 > (fn[2] - fn[1]) // 2)
-                    or re.search(r"\bDL_MCPWM_setCounterCompare\w*Value\b", "\n".join(blank[max(first, fn[1]) - 1:min(last, fn[2])]))]
+                    or (pwm and pwm.CALL_NAME.search("\n".join(blank[max(first, fn[1]) - 1:min(last, fn[2])])))]
         funcs = with_cmp or funcs
     out = []
     for name, fn_a, fn_b in funcs:
@@ -627,8 +629,15 @@ def _context_groups_for(project: Path, build: str, facts: dict, path: Path, rel:
     return out
 
 
+def _pwm_adapter(project):
+    """The PWM IP adapter of this project (utilities/periph/detect.py), None when it has no PWM IP; raises periph Unsupported otherwise."""
+    sys.path.insert(0, str(HERE.parent / "periph"))
+    import detect
+    return detect.adapter(Path(project), "pwm")
+
+
 def hardware_context(project, build, requests, facts=None) -> list[str]:
-    """compare_context.py's block for the requested source lines (expanded to enclosing functions when AST bounds exist); an extra, so a failure says so and never hides the lines."""
+    """The PWM IP adapter's compare block for the requested source lines (expanded to enclosing functions when AST bounds exist); an extra, so a failure says so and never hides the lines."""
     from linked_resources import resolve_in_project
     facts = facts or {"name": build}
     groups, seen = [], {}
@@ -651,8 +660,8 @@ def hardware_context(project, build, requests, facts=None) -> list[str]:
     if not groups:
         return []
     try:
-        import compare_context
-        return compare_context.block(project, build, groups)
+        pwm = _pwm_adapter(project)
+        return pwm.block(project, build, groups) if pwm else []
     except (Exception, SystemExit) as e:
         return [f"HARDWARE CONTEXT not established ({str(e)[:120]}): do not state a compare-to-output relation from these lines"]
 

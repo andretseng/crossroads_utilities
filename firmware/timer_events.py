@@ -23,6 +23,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "notes"))
 sys.path.insert(0, str(HERE.parent / "ledger"))
+sys.path.insert(0, str(HERE.parent / "periph"))
+sys.path.insert(0, str(HERE.parent / "periph" / "timer_gptimer"))
+import detect  # noqa: E402
+import gptimer  # noqa: E402
+from gptimer import clock_refusal  # noqa: E402,F401   (moved to periph/timer_gptimer/gptimer.py; the name stays here for its callers)
 
 
 def run_json(tool: str, *args) -> dict:
@@ -76,23 +81,6 @@ def epwm_model(**kwargs):
 MODELS = {"gptimer": gptimer_model, "epwm": epwm_model}
 
 
-def clock_refusal(clock_hz: int, source: str, cpu_hz: int | None) -> str:
-    """"" when --clock can be this timer's source clock, else why not. A guessed clock gave a wrong time as a fact (softuart v2r29 2026-11-27: --clock 10000000, the
-    divided clock; the tool divides again). BUSCLK is MCLK or, in power domain 0, MCLK/2; with no CPUCLK_FREQ in the build nothing is checked."""
-    if "MFCLK" in source:
-        allowed, what = [4000000], "MFCLK is 4000000 Hz"
-    elif "LFCLK" in source:
-        allowed, what = [32768], "LFCLK is 32768 Hz"
-    elif cpu_hz:
-        allowed, what = [cpu_hz, cpu_hz // 2], f"BUSCLK is CPUCLK_FREQ {cpu_hz} Hz, or half of it for a power-domain-0 timer"
-    else:
-        return ""
-    if clock_hz in allowed:
-        return ""
-    return (f"--clock {clock_hz} cannot be the source clock of this timer: {what}. Give the SOURCE clock before the divider and prescaler (the tool applies them itself). "
-            "Nothing recorded.")
-
-
 def main(argv=None) -> int:
     a = list(sys.argv[1:] if argv is None else argv)
     as_json = "--json" in a
@@ -116,21 +104,27 @@ def main(argv=None) -> int:
         return 2
     project = Path(a[0]).expanduser().resolve()
     if requested_model == "mspm0":
-        import mspm0_timer
+        try:
+            adapter = detect.adapter(project, "timer")
+        except detect.Unsupported as error:
+            print(f"timer_events: {error}", file=sys.stderr); return 3
+        sdk = gptimer.sdk_variant(detect.ips(project).get("device", "")) if adapter else "mspm0"          # no SysConfig timer IP found: the MSPM0 form this tool always used
+        if not sdk:
+            print(f"not modelled: device {detect.ips(project).get('device')} is not an AM13, MSPM0 or MSPM33 device", file=sys.stderr); return 3
         try:
             clock = int(opt["--clock"], 0) if re.fullmatch(r"(?:0x[0-9a-fA-F]+|\d+)", opt["--clock"]) else None
             if clock is None:
                 clock = run_json("c_eval.py", project, "--build", opt["--build"], "--source", opt["--source"], opt["--clock"])["results"][0]["value"]
-            out = mspm0_timer.model(project, opt["--build"], opt["--source"], opt["--function"], opt["--instance"], clock)
+            out = gptimer.model(project, opt["--build"], opt["--source"], opt["--function"], opt["--instance"], clock)
         except (OSError, ValueError, KeyError, IndexError, RuntimeError) as error:
             print(f"not modelled: {error}", file=sys.stderr); return 3
         if out.get("unsupported"):
             print(f"not modelled: {out['unsupported']}", file=sys.stderr); return 3
         try:
-            cpu = run_json("c_eval.py", project, "--build", opt["--build"], "--source", opt["--source"], "CPUCLK_FREQ")["results"][0]["value"]
+            cpu = run_json("c_eval.py", project, "--build", opt["--build"], "--source", opt["--source"], gptimer.SDK_PROFILE[sdk]["bus_macro"])["results"][0]["value"]
         except (OSError, ValueError, KeyError, IndexError, RuntimeError):
             cpu = None
-        refused = clock_refusal(clock, out.get("clock_source", ""), cpu)
+        refused = clock_refusal(clock, out.get("clock_source", ""), cpu, sdk)
         if refused:
             print(f"timer_events: {refused}", file=sys.stderr); return 3
         sys.path.insert(0, str(HERE.parent / "ledger"))

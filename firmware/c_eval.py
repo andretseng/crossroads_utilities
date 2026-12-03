@@ -170,6 +170,44 @@ def cmd_eval(compiler: str, args: str, exprs: list[str], includes: list[str],
     }
 
 
+class Evaluator:
+    """`c_eval.py PROJECT --build B --at FILE:LINE EXPR` inside the calling process, for tools that evaluate many expressions
+    (firmware_facts constant folds, overwrite_trace values). Same compile command, back end and per-line macro context as the CLI;
+    the compile command per source file and the context header per line are computed once. value() gives the value or None.
+    2026-12-03: one c_eval process per expression made these tools take 35 s and 146 s per call in the Idc_A runs."""
+
+    def __init__(self, project: Path, build: str):
+        import platforms as _pl, backends as _be, project_facts as _pf
+        self.project, self.build, self.pl, self.be, self.pf = Path(project), build, _pl, _be, _pf
+        self.build_dir = None
+        self.cmds, self.headers, self.values = {}, {}, {}
+
+    def _cmd(self, rel: str, source_path: Path):
+        if rel not in self.cmds:
+            if self.build_dir is None:
+                self.build_dir, _f = resolve_project(self.pf, self.project, self.build)
+            comp, flgs = self.pf.compile_command(self.project, self.build, source=rel)
+            if comp and self.pl.for_compiler(comp)["family_kind"] == "gnu":
+                flgs = [*flgs, "-include", str(source_path)]
+            self.cmds[rel] = (comp, " ".join(flgs)) if comp else None
+        return self.cmds[rel]
+
+    def value(self, rel: str, source_path: Path, line: int, expr: str):
+        key = (rel, line, expr)
+        if key not in self.values:
+            try:
+                cmd = self._cmd(rel, source_path)
+                if cmd is None:
+                    raise EvalError("no compile command")
+                if (rel, line) not in self.headers:
+                    self.headers[(rel, line)] = str(context_header(Path(source_path), line))
+                data = cmd_eval(cmd[0], cmd[1], [expr], [self.headers[(rel, line)]], self.pl, self.be, self.build_dir)
+                self.values[key] = data["results"][0]["value"] if data.get("results") else None
+            except (Exception, SystemExit):
+                self.values[key] = None
+        return self.values[key]
+
+
 # --------------------------------------------------------------------------- #
 # output
 # --------------------------------------------------------------------------- #
