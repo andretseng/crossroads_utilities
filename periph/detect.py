@@ -4,7 +4,7 @@ Adapters are per peripheral IP type, not per chip (user 2026-12-03): a chip is a
 IP version reuses the same adapter, and all of them feed the same chip-neutral tools (firmware/, foc/).
 
 Detection reads the project's SysConfig file (outside build folders): the `@cliArgs --device` line and its `addModule(...)` paths.
-Only pwm_mcpwm, adc_adc12 (AM13E230x), timer_gptimer and gpio_msp (GPTIMER and MSP GPIO of AM13E230x and MSPM0) have adapters. Any other detected IP raises Unsupported with the exact IP and device;
+Only pwm_mcpwm, adc_adc12 (AM13E230x), timer_gptimer and gpio_ti-cortex-m (GPTIMER and MSP GPIO of AM13E230x and MSPM0) have adapters. Any other detected IP raises Unsupported with the exact IP and device;
 a project without a SysConfig file or without an IP of the role gives None (nothing is claimed). Standard library only."""
 from __future__ import annotations
 
@@ -41,13 +41,13 @@ MODULES = {
     "/driverlib/cputimer.js": ("timer", "timer_c2000_cputimer"),
     "/drivers/ecap": ("ecap", "ecap"),                            # AM13E230x ECAP is its own role: it must not stand in for the timer
     "/driverlib/ecap.js": ("ecap", "ecap"),
-    "/ti/driverlib/GPIO": ("gpio", "gpio_msp"),
+    "/ti/driverlib/GPIO": ("gpio", "gpio_ti-cortex-m"),
 }
 # a timer that SysConfig does not instantiate (the firmware configures it) is still named by its interrupt / DMA event in the .syscfg
 TIMER_REF = re.compile(r"(?<![A-Za-z0-9])TIM[GA]\d+(?:_\d+)?_(?:INT|GEN_EVENT\d?)\b")
 # "/drivers/adc" is used by AM13 for its ADC12; the device decides.
 ADAPTERS = {"pwm_mcpwm": "pwm_mcpwm.compare_adapter", "adc_adc12": "adc_adc12.adc_scale",
-            "timer_gptimer": "timer_gptimer.timer_context", "gpio_msp": "gpio_msp.gpio_input"}
+            "timer_gptimer": "timer_gptimer.timer_context", "gpio_ti-cortex-m": "gpio_ti-cortex-m.gpio_input"}
 
 
 class Unsupported(Exception):
@@ -83,7 +83,7 @@ def ips(project: Path) -> dict:
         if path == "/drivers/adc":
             role_ip = ("adc", "adc_adc12" if am13 else f"adc_unknown({out['device']})")
         if path == "/drivers/gpio":                       # the same module path on an AM26x is another IP
-            role_ip = ("gpio", "gpio_msp" if am13 else f"gpio_unknown({out['device']})")
+            role_ip = ("gpio", "gpio_ti-cortex-m" if am13 else f"gpio_unknown({out['device']})")
         if role_ip:
             out.setdefault(role_ip[0], role_ip[1])
     if "timer" not in out and TIMER_REF.search(text):

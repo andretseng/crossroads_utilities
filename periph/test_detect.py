@@ -84,7 +84,7 @@ class TimerRole(unittest.TestCase):
     def test_gpio_role_follows_the_device(self):
         am13 = project('// @cliArgs --device "AM13E230x"\nscripting.addModule("/drivers/gpio", {}, false);\n')
         am26 = project('// @cliArgs --device "AM263x"\nscripting.addModule("/drivers/gpio", {}, false);\n')
-        self.assertEqual(detect.ips(am13)["gpio"], "gpio_msp")
+        self.assertEqual(detect.ips(am13)["gpio"], "gpio_ti-cortex-m")
         with self.assertRaises(detect.Unsupported) as e:
             detect.adapter(am26, "gpio")
         self.assertIn('unsupported gpio IP "gpio_unknown(AM263x)"', str(e.exception))
@@ -93,7 +93,7 @@ class TimerRole(unittest.TestCase):
     def test_the_linked_syscfg_of_the_mspm0_project_is_read(self):
         # escape32_mspm0g3507_gcc holds no .syscfg of its own: ESCape32.syscfg is a linked resource of its .project
         found = detect.ips(MSPM0)
-        self.assertEqual((found["device"], found["timer"], found["gpio"]), ("MSPM0G350X", "timer_gptimer", "gpio_msp"))
+        self.assertEqual((found["device"], found["timer"], found["gpio"]), ("MSPM0G350X", "timer_gptimer", "gpio_ti-cortex-m"))
 
     @unittest.skipUnless(AM13.is_dir(), "AM13 project missing")
     def test_the_am13_app_keeps_ecap_and_gets_the_timer_from_its_event_references(self):

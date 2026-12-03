@@ -3,7 +3,7 @@
 
 Moved from firmware/escape32_dshot_fact.py (2026-12-03; that command stays as a wrapper with the same arguments and the same lines). ESCape32 firmware names (dshotarr1, dshotarr2, y, z, gcr[],
 dshotcrc, dshotinv, dshotbuf2) and its two source shapes (MSPM0 io.c, AM13E230x dshot_receiver.c) are here; the specification numbers and the comparison are dshot/spec.py; the timer clock
-is periph/timer_gptimer/ (detect.adapter role "timer"); the pin input / level-read calls are periph/gpio_msp/ (role "gpio"). A project whose timer IP has no adapter is refused loudly.
+is periph/timer_gptimer/ (detect.adapter role "timer"); the pin input / level-read calls are periph/gpio_ti-cortex-m/ (role "gpio"). A project whose timer IP has no adapter is refused loudly.
 
 DShot v2r1-v2r3: models copied two comments ("telemetry bit time is 2.5x", "a 1 is a high time over one quarter bit") although the numbers say otherwise. A skill is a recommendation; this is the measurement.
 From the compiled lines of the build (firmware_facts: lines of other #if branches are ignored, macros expanded) it takes

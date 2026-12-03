@@ -23,6 +23,7 @@ from c_unparse import Unparser, walk  # noqa: E402
 LOOPS = ("ForStmt", "WhileStmt", "DoStmt")
 CAP = 600
 MAX_FOLLOWED = 20
+COLLECTED: list[dict] = []        # unconditional values of every function read in this call, for forms_equiv.py
 
 
 def is_assign(node) -> bool:
@@ -319,6 +320,13 @@ def report(project: str, build: str, argv: list[str], defined_in: str, name: str
               + (" ; parameters replaced by the caller's arguments" if through else "")
               + ". DERIVED, NOT the source text: to quote code, read the lines with firmware_facts.py")
     for row, sentence in rows:
+        m = re.match(r"local (\w+) is set: (.*)$", sentence)
+        if not row["cond"]:                                       # unconditional values only, for forms_equiv
+            if m:
+                COLLECTED.append({"label": m.group(1), "local": m.group(1), "expr": m.group(2), "scope": chain, "file": defined_in, "line": row["line"]})
+            elif " = " in row["text"] and not re.search(r"[+\-*/|&^<>]=\s", row["text"].split(" = ")[0] + " = "):
+                lhs, rhs = row["text"].split(" = ", 1)
+                COLLECTED.append({"label": f"{chain}() {lhs.strip()} (line {row['line']})", "expr": rhs, "scope": chain, "file": defined_in, "line": row["line"]})
         subject = f"{chain}() formula {hashlib.sha1(sentence.encode()).hexdigest()[:8]}"     # one line can write several values
         fid = ledger.record_fact("func_formulas", argv, "derived", defined_in, row["line"], row["line"], subject, sentence,
                                  text=sentence, name=f"{name}()", build=build, tool_path=str(Path(__file__).resolve()))
@@ -364,6 +372,7 @@ def main(argv=None) -> int:
     import func_actions
     project = Path(args.project).expanduser().resolve()
     status = 0
+    COLLECTED.clear()
     for name in args.functions:
         try:
             fn, defined_in, text = func_actions.definition(project, args.build, args.file, name)
@@ -374,7 +383,40 @@ def main(argv=None) -> int:
                                name=f"{name}()", build=args.build, tool_path=str(Path(__file__).resolve()))
             continue
         report(str(project), args.build, a, defined_in, name, fn, text, depth=args.depth)
+    equivalent_forms(project, args.build)
     return status
+
+
+def equivalent_forms(project: Path, build: str) -> None:
+    """ZERO-SUM / EQUIVALENT FORM / SAME VALUE lines over everything printed above (forms_equiv.py); macros evaluated by the build compiler."""
+    import json
+    import subprocess
+    import forms_equiv
+    macros = sorted({n for r in COLLECTED for n in re.findall(r"\b[A-Z][A-Z0-9_]*\b", r["expr"])})
+    if not COLLECTED:
+        return
+    values = {}
+    if macros:
+        first = COLLECTED[0]
+
+        def ev(names):
+            try:
+                res = subprocess.run([sys.executable, str(HERE / "c_eval.py"), str(project), "--build", build, "--at", f"{first['file']}:{first['line']}", *names, "--json"],
+                                     capture_output=True, text=True, timeout=300)
+                for r in json.loads(res.stdout or "{}").get("results", []):
+                    if isinstance(r.get("value"), (int, float)):
+                        values[r["expr"]] = float(r["value"])
+            except (subprocess.SubprocessError, ValueError):
+                pass
+        ev(macros)
+        if not values:                                   # one name the compiler cannot evaluate fails the whole call: one at a time
+            for n in macros:
+                ev([n])
+    lines = forms_equiv.analyse(COLLECTED, values)
+    if lines:
+        print("RELATIONS BETWEEN THE VALUES ABOVE (evaluated at random input values, real arithmetic; the program's own rounding is not modelled):")
+        for s in lines:
+            print("  " + s)
 
 
 if __name__ == "__main__":

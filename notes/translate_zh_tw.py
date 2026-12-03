@@ -74,7 +74,7 @@ def build_keep_pattern() -> re.Pattern[str]:
         r"\[F\d+\]",                                            # fact IDs
         r"[\w./-]+\.(?:c|h|cc|cpp|hpp|syscfg|md|py):\d+(?:-\d+)?",  # file:line
         r"https?://\S+",                                        # URLs
-        r'"[^"\n]{12,}"',                                       # quoted tool/datasheet excerpts (evidence, kept verbatim)
+        r'"[^"\n]{12,}"|\u201c[^\u201d\n]{12,}\u201d',            # quoted tool/datasheet excerpts, straight or curly quotes (evidence, kept verbatim)
         r"\b[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]*[A-Za-z0-9]\b",  # bare identifiers: snake_case, Idc_A, d_k
         r"\b[a-z]+[A-Z][A-Za-z0-9]*\b",                         # camelCase
         r"\b[A-Z][A-Z0-9]*[0-9][A-Z0-9]*\b",                    # ALLCAPS with digits: MCPWM4, ADCIN5
@@ -177,6 +177,15 @@ def call_translator(masked_text: str, endpoint: str, model: str, extra_terms: li
     return data["choices"][0]["message"]["content"]
 
 
+def _translate_piece(piece: str, endpoint: str, model: str, extra_terms) -> str | None:
+    """The translation of one piece, or None when the model dropped a placeholder in both of two attempts."""
+    for _ in (1, 2):
+        out = call_translator(piece, endpoint=endpoint, model=model, extra_terms=extra_terms, timeout=600)
+        if not missing_placeholders(piece, out):
+            return out
+    return None
+
+
 def translate_text(
     text: str,
     extra_terms: list[str] | None = None,
@@ -192,13 +201,22 @@ def translate_text(
     for i, piece in enumerate(chunks(masked)):
         if not re.sub(r"\[\[KEEP_\d+\]\]|\W", "", piece):      # nothing to translate (code, math, tables of identifiers)
             parts.append(piece); continue
-        for attempt in (1, 2):
-            out = call_translator(piece, endpoint=endpoint, model=model, extra_terms=extra_terms, timeout=600)
-            missing = missing_placeholders(piece, out)
-            if not missing:
-                break
-            if attempt == 2:
-                raise RuntimeError(f"chunk {i + 1}: translator dropped placeholders twice: {', '.join(missing[:10])}")
+        out = _translate_piece(piece, endpoint, model, extra_terms)
+        if out is None:
+            # the model dropped placeholders twice (soft UART answer 2026-12-03: it deleted the opening sentence "Below is the unified report ..."
+            # as chat): translate the chunk one paragraph at a time; a paragraph that still loses a placeholder stays in English (evidence is never lost)
+            paras = re.split(r"(\n\s*\n)", piece)
+            out_paras = []
+            for para in paras:
+                if not para.strip() or not re.sub(r"\[\[KEEP_\d+\]\]|\W", "", para):
+                    out_paras.append(para); continue
+                tr = _translate_piece(para, endpoint, model, extra_terms)
+                if tr is None:
+                    print(f"translate_zh_tw: chunk {i + 1}: a paragraph kept in English (placeholders dropped twice): {para.strip()[:80]!r}", file=sys.stderr)
+                    out_paras.append(para)
+                else:
+                    out_paras.append(tr.strip("\n"))
+            out = "".join(out_paras)
         parts.append(out.rstrip("\n") + piece[len(piece.rstrip("\n")):])   # keep the blank lines between chunks
     return normalize_zh_tw(restore("".join(parts), originals))
 
@@ -210,16 +228,21 @@ def check(en: str, zh: str) -> list[str]:
     problems = []
     def bag(rx, t):
         return Counter(re.findall(rx, t))
-    for label, rx in (("code block", r"```[\s\S]*?```"), ("inline code", r"`[^`\n]+`"), ("quoted excerpt", r'"[^"\n]{12,}"'),
-                      ("[inferenced] tag", r"\[inferenced\]")):
-        a, b = bag(rx, en), bag(rx, zh)
+    strip = lambda t: re.sub(r"```[\s\S]*?```|`[^`\n]+`", " ", t)
+    # a quoted excerpt is compared by its words only: the quote marks may change (" -> \u201c\u201d), the words may not; quotes inside code are code
+    quoted = r'"([^"\n]{12,})"|\u201c([^\u201d\n]{12,})\u201d'
+    for label, rx, prep in (("code block", r"```[\s\S]*?```", None), ("inline code", r"`[^`\n]+`", None), ("quoted excerpt", quoted, strip),
+                            ("[inferenced] tag", r"\[inferenced\]", None)):
+        a, b = (bag(rx, prep(en)), bag(rx, prep(zh))) if prep else (bag(rx, en), bag(rx, zh))
+        if label == "quoted excerpt":
+            a, b = Counter("".join(x) for x in a.elements()), Counter("".join(x) for x in b.elements())
         for k, n in (a - b).items():
             problems.append(f"{label} lost ({n}x): {k[:80]}")
         for k, n in (b - a).items():
             problems.append(f"{label} added ({n}x): {k[:80]}")
-    strip = lambda t: re.sub(r"```[\s\S]*?```|`[^`\n]+`", " ", t)
+    pages = lambda t: re.sub(r"\bpp?\.\s?(?=\d)", "p. ", t)     # "p.2325" and "\u7b2c 2325 \u9801" are the same page number
     num = r"(?<![\w.])[-−]?\d+(?:\.\d+)?(?!\w)(?!\.\d)"      # a sentence period after a number is not a decimal point
-    a, b = bag(num, strip(en)), bag(num, strip(zh))
+    a, b = bag(num, pages(strip(en))), bag(num, pages(strip(zh)))
     for k, n in (a - b).items():
         problems.append(f"number lost ({n}x): {k}")
     for k, n in (b - a).items():
