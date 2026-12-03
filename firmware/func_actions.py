@@ -200,11 +200,15 @@ def expansions(project: str, build: str, path: str, first: int, last: int) -> di
     env = {k: v for k, v in os.environ.items() if k != "LEDGER_DIR"}
     r = subprocess.run([sys.executable, str(HERE / "firmware_facts.py"), project, "--build", build, f"{path}:{first}-{last}"],
                        capture_output=True, text=True, timeout=600, env=env)
-    out = {}
+    out, line = {}, None
     for row in r.stdout.splitlines():
-        m = re.match(r"(?:\[F\d+\] )?(\d+)\s+(?:yes|\?)\s\s(.*)$", row)
-        if m and "  => " in m.group(2):
-            out.setdefault(int(m.group(1)), m.group(2).split("  => ")[1].strip())
+        m = re.match(r"(?:\[F\d+\] )?(\d+)\s+(?:yes|\?)\s\s", row)
+        if m:
+            line = int(m.group(1))
+        elif line is not None and row.startswith("      expanded: "):
+            out.setdefault(line, row[len("      expanded: "):].strip())
+        elif not row.startswith("      "):
+            line = None
     return out
 
 

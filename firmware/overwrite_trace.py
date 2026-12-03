@@ -319,6 +319,12 @@ def main(argv=None) -> int:
     for r in uniq:
         v = f"  => {r['value']}" if r["value"] is not None else ""
         print(f"{('[' + r['fact'] + '] ') if r['fact'] else ''}{r['kind']:6} {r['name']}  {_core(r)}  {Path(r['file']).name}:{r['line']}:  {r['text']}{v}")
+    import sys as _sys
+    from pathlib import Path as _P
+    _sys.path.insert(0, str(_P(__file__).resolve().parent.parent / "foc"))
+    import deadtime_voltage_error
+    if any(deadtime_voltage_error.applies(r["name"], r["text"]) for r in uniq):
+        print(deadtime_voltage_error.SENTENCE)
     if not uniq:
         print(f"no compiled setter matching /{a.prop_regex}/ in {scanned} source files; try a broader regex or the register-level name")
     if differs:

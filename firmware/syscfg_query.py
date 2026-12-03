@@ -85,6 +85,12 @@ def main(argv=None) -> int:
         print(json.dumps({"values": [{"expr": k, "value": v} for k, v in rows], "errors": run.get("errors"), "warnings": run.get("warnings"), "exit_code": run["exit_code"]}, indent=1)); return 0
     for (k, v), fid in zip(rows, facts):
         print(f"{('[' + fid + '] ') if fid else ''}{k} = {v}")
+    import sys as _sys
+    from pathlib import Path as _P
+    _sys.path.insert(0, str(_P(__file__).resolve().parent.parent / "foc"))
+    import deadtime_voltage_error
+    if any(deadtime_voltage_error.applies(k) for k, _ in rows):
+        print(deadtime_voltage_error.SENTENCE)
     for n in notes:
         print("SysConfig: " + str(n))
     if not rows:

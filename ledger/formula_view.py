@@ -177,6 +177,16 @@ def peripheral_pointer(project: Path, module: str) -> str:
     return f"- knowledge, not evidence: read it: {module} " + "; ".join(parts)
 
 
+def zero_point(equation: str) -> str:
+    """A note in front of an equation whose right-hand side cannot show the zero point of an operand family (relations.shift_families)."""
+    import relations
+    rhs = equation.split(" = ", 1)[1] if " = " in equation else ""
+    fams = relations.shift_families(rhs) if rhs else []
+    return "".join(f"[unchanged when one value is added to every {fam}: members (0.2, 0.5, 0.9) and (-0.3, 0.0, 0.4) give the same result, "
+                   f"so this expression is not evidence of their zero point (midpoint, rail or other reference level); that needs the code that "
+                   f"produces {fam}] " for fam in fams)
+
+
 def view(d: Path, cited: set[str] | None = None) -> str:
     """cited: the facts of one claim (checked while it is written: without the settings of locals); default: every fact."""
     import bit_notes  # noqa: F401
@@ -238,7 +248,7 @@ def view(d: Path, cited: set[str] | None = None) -> str:
             elif (defined_in, name) in done:
                 continue
             modules = peripheral_modules(outputs, calls)
-        rows = [f"- line {o['line']}  {func_formulas.where(o)}{o['text'][:400]}" + (f"  => {o['bits']}" if o["bits"] else "") for o in outputs]
+        rows = [f"- line {o['line']}  {zero_point(o['text'])}{func_formulas.where(o)}{o['text'][:400]}" + (f"  => {o['bits']}" if o["bits"] else "") for o in outputs]
         if lines is None and not brief:
             rows += [f"- line {s['line']}  {func_formulas.where(s)}local {k} = {s['text'][:300]}" for k, settings in kept.items() for s in settings]
         rows = [r for r in rows if (defined_in, r) not in done]

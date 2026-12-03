@@ -39,6 +39,41 @@ class Relations(unittest.TestCase):
         self.assertIn("*x + *y + *z = (-3)*k  [unreduced sum: (-3)*k; whether this vanishes under the program's constraints is not established", text)
         self.assertIn("replaced by their expressions: b, c, h", text)
 
+    def test_a_sum_of_products_states_the_partial_derivative_of_each_operand(self):
+        # Idc_A 2026-12-02: the offset error was written as -0.5*sum(eps) in four of four runs; the program's own expression gives d_k*eps_k
+        fn, line = function("void f(float da,float db,float dc,float ia,float ib,float ic,float *o){\n *o = (da * ia) + (db * ib) + (dc * ic);\n}\n")
+        at, last, text = relations.sensitivity(fn, "void f(float da,float db,float dc,float ia,float ib,float ic,float *o){\n *o = (da * ia) + (db * ib) + (dc * ic);\n}\n", line)
+        self.assertEqual(at, 2)
+        for part in ("d/dia = da", "d/dda = ia", "d/dib = db", "d/dic = dc"):
+            self.assertIn(part, text)
+        self.assertIn("not established here", text)
+
+    def test_no_sensitivity_for_a_single_product_a_repeated_operand_or_non_products(self):
+        for body in ("*o = a * b;", "*o = a * a + b * b;", "*o = a * b + c;", "*o = a * b + a * c;", "*o = a + b;"):
+            src = "void f(float a,float b,float c,float *o){" + body + "}"
+            fn, line = function(src)
+            self.assertIsNone(relations.sensitivity(fn, src, line), body)
+
+    def test_a_difference_only_form_is_stated_as_blind_to_the_zero_point(self):
+        # Idc_A 2026-12-02: "2*da-db-dc" was used in runs 2, 3, 10, 12, 13 to show da is measured from the bus midpoint; any common offset cancels in it
+        src = "void f(float da,float db,float dc,float v,float *o){\n *o = (v * 0.3333f) * (((da * 2.0f) - db) - dc);\n}\n"
+        fn, line = function(src)
+        text = relations.shift_invariance(fn, src, line)[2]
+        self.assertIn("(2)*da + (-1)*db + (-1)*dc", text)
+        self.assertIn("cannot show, the zero point", text)
+        src = "void f(float da,float db,float dc,float Vdc_third,float *o){ float Va = Vdc_third * (da * 2.0f - db - dc); *o = Va; }"   # "dc" is also inside the factor's name
+        fn, line = function(src)
+        self.assertIn("(2)*da + (-1)*db + (-1)*dc", relations.shift_invariance(fn, src, line)[2])
+        src = "void f(float a,float b,float *o){ *o = a - b; }"
+        fn, line = function(src)
+        self.assertIn("(1)*a + (-1)*b", relations.shift_invariance(fn, src, line)[2])
+
+    def test_no_shift_invariance_when_the_coefficients_do_not_cancel_or_a_constant_or_the_factor_uses_the_operands(self):
+        for body in ("*o = a + b;", "*o = a - b + 1.0f;", "*o = a * (a - b);", "*o = a;", "*o = 2.0f * a - b;", "*o = a * b;"):
+            src = "void f(float a,float b,float *o){" + body + "}"
+            fn, line = function(src)
+            self.assertIsNone(relations.shift_invariance(fn, src, line), body)
+
     def test_branch_forced_equality_does_not_claim_nonzero(self):
         fn, line = function("void f(float a,float *x,float *y){ float k=0; if(a>0.0f) k=a; else k=a; *x=k; *y=-a; }")
         text = relations.written_sum(fn, line)[2]
@@ -94,6 +129,64 @@ class Relations(unittest.TestCase):
                                capture_output=True, text=True, timeout=600)
             self.assertIn(part, r.stdout, r.stdout[:2000] + r.stderr[-2000:])
 
+
+class CrossReferenceAndRange(unittest.TestCase):
+    # Idc_A run 17 (2026-12-03): the voltage-reconstruction lines were seen only as cross-reference equations, and their difference-only form was
+    # read as a mid-bus reference; a range that stopped before `else` was quoted as the whole beep logic.
+    def test_a_difference_only_equation_text_cannot_show_the_zero_point_of_its_operands(self):
+        rhs = "(Vdcbus * MATH_ONE_OVER_THREE) * (((pVin->value[0] * 2.0f) - pVin->value[1]) - pVin->value[2])"
+        self.assertEqual(relations.shift_families(rhs), ["pVin->value[#]"])
+
+    def test_a_sum_of_products_or_a_plain_sum_is_not_reported(self):
+        self.assertEqual(relations.shift_families("(d.v[0] * i.v[0]) + (d.v[1] * i.v[1]) + (d.v[2] * i.v[2])"), [])
+        self.assertEqual(relations.shift_families("a.v[0] + a.v[1]"), [])
+
+    def test_text_that_is_not_plain_arithmetic_gives_nothing(self):
+        self.assertEqual(relations.shift_families("fabsf(x.v[0]) - x.v[1]"), [])
+        self.assertEqual(relations.shift_families("(float32_t)x.v[0] - x.v[1]"), [])
+
+    def test_a_range_that_stops_before_the_else_names_the_line_where_the_code_ends(self):
+        src = "void f(void)\n{\n    if (a)\n    {\n        x = 1;\n    }\n    else\n    {\n        x = 2;\n    }\n}\n"
+        cut = relations.open_block(src, 3, 6)
+        self.assertIsNotNone(cut)
+        self.assertIn("continues to line 10", cut[2])
+        self.assertIsNone(relations.open_block(src, 3, 10))
+        self.assertIn("continues to line 10", relations.open_block(src, 3, 5)[2])   # the if closes at 6, the else runs to 10
+
+
+class CommonShift(unittest.TestCase):
+    # Idc_A runs 12-17: a common current offset was written as 0.5*sum(eps) and double counted; the program now states the change for a common shift.
+    def test_a_common_value_added_to_one_operand_set_changes_a_sum_of_products_by_c_times_the_other_set(self):
+        fn, line_of = function("void f(float da, float db, float dc, float ia, float ib, float ic, float *o) { *o = da*ia + db*ib + dc*ic; }")
+        src = "void f(float da, float db, float dc, float ia, float ib, float ic, float *o) { *o = da*ia + db*ib + dc*ic; }"
+        s = relations.sensitivity(fn, src, line_of)[2]
+        self.assertIn("and to every one of ia, ib, ic by c*(da + db + dc)", s)
+        self.assertIn("the change is 0 only when that sum is 0", s)
+        self.assertIn("unlimited 0.15, limited 0.54 (smaller than limited)", s)     # Idc_A run 18: 'over-reports at high modulation' had no sign condition
+        self.assertIn("unlimited 3.375, limited 2.725 (larger than limited)", s)
+
+
+
+class ZeroPointNote(unittest.TestCase):
+    """Idc_A run 24 (24.01): a difference-only expression was used as proof of a midpoint reference although the note fired 5 times."""
+    def test_note_says_the_expression_is_not_evidence_of_a_reference(self):
+        import sys
+        sys.path.insert(0, str(Path.home() / "utilities" / "ledger"))
+        import formula_view
+        note = formula_view.zero_point("y = pVin->value[0] - pVin->value[1]")
+        self.assertIn("not evidence of their zero point", note)
+        self.assertEqual(formula_view.zero_point("y = d.v[0] * i.v[0] + d.v[1] * i.v[1]"), "")
+
+
+class CommonShiftExample(unittest.TestCase):
+    """Idc_A run 26 (26.01): 'invariant in both operands' although each shift changes the result by c * (sum of the other set)."""
+    def test_sentence_shows_the_two_shifts_differ(self):
+        src = "void f(float da,float db,float dc,float ia,float ib,float ic,float *o){\n *o = (da * ia) + (db * ib) + (dc * ic);\n}\n"
+        fn, line_of = function(src)
+        row = relations.sensitivity(fn, src, line_of)
+        self.assertIn("changes the result by 0.03", row[2])
+        self.assertIn("invariant in both only when both sums are 0", row[2])
+        self.assertIn("changes the result by 0, not by 0.5*3*c", row[2])
 
 if __name__ == "__main__":
     unittest.main()

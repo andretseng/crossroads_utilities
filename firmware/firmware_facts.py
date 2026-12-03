@@ -452,17 +452,18 @@ def render(project, facts, why, family, compiler, cites):
                 where = f"{r.get('section')} @{r.get('address')}" if r.get("assembled") else "-"
                 o.append(f"{_fid(r)}{r['line']}  {'yes' if r.get('assembled') else 'no '}  {where}  {r.get('text', '')}")
         else:
-            o.append("line  compiled  code, comments removed  (=> expanded when it differs)")
+            # run 32 (2026-12-03): `   => expanded` on the code row was copied into the answer's C blocks, so the row carries the source text
+            # only and the compiler's view goes on its own indented rows below it.
+            o.append("line  compiled  code as written, comments removed; indented `expanded:` / `value:` rows are the compiler's view of the line above, not source text")
             for r in c["lines"]:
                 if not r["code"] and r["comment"]:
                     continue                                         # a comment-only line: listed under Claims
                 flag = {True: "yes", False: "NO", None: "?"}[r["compiled"]]
-                t = f"{_fid(r)}{r['line']}  {flag}  {r['code']}"
+                o.append(f"{_fid(r)}{r['line']}  {flag}  {r['code']}")
                 if r["compiled"] and r["expanded"] and norm(r["expanded"]) != norm(r["code"]):
-                    t += f"   => {r['expanded']}"
+                    o.append(f"      expanded: {r['expanded']}")
                 for fold in r.get("constant_values",[]):
-                    t += f"   => {fold['hex']} ({fold['value_int']})"
-                o.append(t)
+                    o.append(f"      value: {fold['expression']} = {fold['hex']} ({fold['value_int']})")
             writes = [r["line"] for r in c["lines"] if r["compiled"] and r["expanded"] and re.search(r"\w->[\w.\[\]\s^+*-]*\s[|&^]?=[^=]", r["expanded"])]
             if writes:                                           # v2r20: Ornith never asked what a field value means; the command is right here
                 o.append(f"register writes on lines {', '.join(map(str, writes[:12]))}: what each field means (document facts) -> "

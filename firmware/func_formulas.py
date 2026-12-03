@@ -316,12 +316,19 @@ def report(project: str, build: str, argv: list[str], defined_in: str, name: str
         print(f"{chain}(): no value written that this tool shows ({Path(defined_in).name})")
     if rows:
         print(f"{chain}(): values written out, local variables replaced by their expressions ({Path(defined_in).name})"
-              + (" ; parameters replaced by the caller's arguments" if through else ""))
+              + (" ; parameters replaced by the caller's arguments" if through else "")
+              + ". DERIVED, NOT the source text: to quote code, read the lines with firmware_facts.py")
     for row, sentence in rows:
         subject = f"{chain}() formula {hashlib.sha1(sentence.encode()).hexdigest()[:8]}"     # one line can write several values
         fid = ledger.record_fact("func_formulas", argv, "derived", defined_in, row["line"], row["line"], subject, sentence,
                                  text=sentence, name=f"{name}()", build=build, tool_path=str(Path(__file__).resolve()))
-        print(f"{'[' + fid + '] ' if fid else ''}line {row['line']}  {sentence}")
+        print(f"{'[' + fid + '] ' if fid else ''}DERIVED (not source) line {row['line']}  {sentence}")
+    if not through:                                               # the probe of this function's own code, as firmware_facts reads print it
+        import relations
+        for _, line in relations.probe_lines(fn, text, name, 0):
+            pid = ledger.record_fact("func_formulas", argv, "derived", defined_in, 0, 0, f"{name}() probe {hashlib.sha1(line.encode()).hexdigest()[:8]}",
+                                     line, text=line, name=f"{name}()", build=build, tool_path=str(Path(__file__).resolve()))
+            print(f"{'[' + pid + '] ' if pid else ''}{line}")
     missed, done = [], set()
     for c in calls:
         key = (c["name"], tuple(c["args"]))

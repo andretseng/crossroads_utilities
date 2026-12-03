@@ -235,5 +235,20 @@ class ProjectFactsTests(unittest.TestCase):
                             for line in data["builds"][0]["disagree"]))
 
 
+class PartDocuments(unittest.TestCase):
+    def test_a_part_name_of_the_project_lists_its_pdf_and_one_without_a_pdf_says_so(self):
+        # Idc_A 2026-12-02: a driver feature was written without its datasheet being read; the datasheet must be in front of the model at the start
+        import tempfile
+        root = Path(tempfile.mkdtemp())
+        (root / "drv8300.pdf").write_text("x")
+        (root / "other.pdf").write_text("x")
+        project = Path("/p/escape32_drv8300_lp-am13e230x")
+        facts = [{"cproject": {"defines": ["BSXL8300DRGE_REVA", "_DEBUG"]}}]
+        lines = project_facts.part_documents(project, facts, roots=(root,))
+        self.assertEqual(lines[0], "- BSXL8300: no PDF with this name found (describe the part only as far as the source shows)")
+        self.assertEqual(lines[1], f"- DRV8300: {root / 'drv8300.pdf'}")
+        self.assertEqual(len(lines), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -76,5 +76,14 @@ class Real(unittest.TestCase):
             self.assertIn("so high fraction = 1 - 1*C/P", head, p.stdout[:1500] + p.stderr[-800:])
 
 
+
+class HalfBridgeRule(unittest.TestCase):
+    """Idc_A runs 23 and 27: (0.5 + d)*Vdc called midpoint-referred; the upper diode said to draw nothing from the bus. The rule text
+    lives in foc/half_bridge_average.py; this checks that the compare block prints it."""
+    def test_block_prints_half_bridge_rule(self):
+        import half_bridge_average
+        cand = {"instance": "pwm0", "name": "PWM", "block": "MCPWM0", "mode": "up-down", "outputs": {}}
+        self.assertIn(half_bridge_average.SENTENCE, C.lines_for({}, [cand], "x.dot"))
+
 if __name__ == "__main__":
     unittest.main()

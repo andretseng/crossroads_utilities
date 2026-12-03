@@ -3,6 +3,7 @@
 Facts are read from the real files: escape32_boot src/io.c in build Release_TIMER (the softuart case,
 tiarmclang) and dab_F28003x in build RELEASE (cl2000, TI legacy)."""
 import json
+import re
 import os
 import subprocess
 import sys
@@ -38,7 +39,10 @@ class Clang(unittest.TestCase):
         row=next(r for r in cite_of(data,"src/main.c:36-37")["lines"] if r["line"]==36)
         self.assertEqual([x["value_int"] for x in row["constant_values"]],[0xE4000001])
         text=run(BOOT,"--build","Release_TIMER","src/main.c:36").stdout
-        self.assertIn("=> 0xE4000001 (3825205249)",text)
+        self.assertIn("0xE4000001 (3825205249)",text)
+        code_row=next(l for l in text.splitlines() if re.match(r"(\[F\d+\] )?36  yes  ",l))
+        self.assertNotIn("=>",code_row)                      # the source row stays source text (run 32: => copied into C blocks)
+        self.assertNotIn("0xE4000001",code_row)
 
     def test_no_fold_for_literal_or_runtime_expression(self):
         # io.c:139 is `if (p) b |= 0x80;`; this literal is already atomic. io.c:128 depends on runtime sr.
@@ -49,7 +53,7 @@ class Clang(unittest.TestCase):
         self.assertFalse(lit.get("constant_values"))
         self.assertFalse(runtime.get("constant_values"))
         text=run(BOOT,"--build","Release_TIMER","src/io.c:139").stdout
-        self.assertNotIn("=> 0x80 (128)",text)
+        self.assertNotIn("value: ",text)
 
     def test_fold_is_a_numeric_ledger_fact(self):
         with tempfile.TemporaryDirectory(prefix="firmware_facts_fold_") as d:

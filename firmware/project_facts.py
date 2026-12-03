@@ -632,6 +632,26 @@ def common_and_extra(files, key):
     return sorted(common), extra
 
 
+DOC_ROOTS = (Path.home() / "llm-wiki" / "RAW", Path.home() / "Downloads")
+PART_NAME = re.compile(r"[A-Za-z]{2,}\d{3,}")
+
+
+def part_documents(project, builds, roots=DOC_ROOTS):
+    """Lines for the part names the project itself carries (folder name and -D defines: letters plus 3 or more digits, e.g. DRV8300) and the PDF
+    files whose names contain them, so the datasheet of a part is read before the part is described. A part with no PDF is listed as such."""
+    names = {}
+    texts = [project.name] + [d for facts in builds for d in (facts["cproject"].get("defines") or [])]
+    for text in texts:
+        for token in PART_NAME.findall(str(text)):
+            names.setdefault(token.upper(), token)
+    out = []
+    for key in sorted(names):
+        found = sorted({str(p) for r in roots if r.is_dir() for p in r.glob("*.pdf") if key.lower() in p.stem.lower()})
+        out.append(f"- {key}: " + ("; ".join(found) if found else "no PDF with this name found (describe the part only as far as the source shows)"))
+    return out
+
+
+
 def render(project, headers, builds, related):
     out = [f"# Project facts: {project.name}", "", f"Project: {project}", ""]
     out.append("Read these instead of searching. Values come from the build's own files; comments and README are claims.")
@@ -640,6 +660,9 @@ def render(project, headers, builds, related):
         out.append(f"- {header['file']}: @cliArgs {header.get('cliArgs', 'none')}; @versions {header.get('versions', 'none')}")
     if not headers:
         out.append("- no .syscfg in the project folder")
+    parts = part_documents(project, builds)
+    if parts:
+        out += ["", "## Part documents (PDF file names that contain a part name of this project; read the datasheet with notes/pdf_facts.py before describing a part)"] + parts
     out += ["", "## Related projects (facts from sibling .cproject files; no flash recommendation)"]
     out += [f"- {item['project']}: device {', '.join(item['devices']) or 'none'}; core {', '.join(item['cores']) or 'none'}"
             for item in related] or ["- none detected"]

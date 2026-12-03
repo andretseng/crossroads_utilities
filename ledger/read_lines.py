@@ -47,15 +47,20 @@ def main(argv=None) -> int:
             print(f"{cite}: {e.strerror}")
             rc = 2
             continue
-        if not 1 <= a <= b <= len(rows) or b - a + 1 > MAX:
-            print(f"{cite}: range outside the file ({len(rows)} lines) or over {MAX} lines")
+        total = len(rows)
+        if not 1 <= a <= b or a > total or b - a + 1 > MAX:
+            print(f"{cite}: range outside the file ({total} lines) or over {MAX} lines")
             rc = 2
             continue
+        # WatchWindowVariables, 2026-12-02: a one-line file read as 1-40 failed and cost a retry. The end of the file is not an error: read up to it and say so.
+        clipped = b > total
+        b = min(b, total)
         for n in range(a, b + 1):
             text = rows[n - 1]
             fid = ledger.record_fact("read_lines", [f"{path}:{a}-{b}"], "line", str(path), n, n, text.strip(), text.strip(),
                                      text=text, tool_path=me)
             print(f"{'[' + fid + '] ' if fid else ''}{path.name}:{n}: {text}")
+        print(f"{path.name}: read lines {a}-{b} of {total}" + (" (end of file; the range asked for ran past it)" if clipped else " (end of file)" if b == total else f"; lines {b + 1}-{total} not read"))
     return rc
 
 

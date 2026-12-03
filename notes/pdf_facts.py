@@ -98,13 +98,17 @@ def main(argv=None) -> int:
     except (RuntimeError, re.error) as e:
         print(f"pdf_facts: {e}", file=sys.stderr); return 2
     if not wanted:
-        print("pdf_facts: nothing matches"); return 3
+        scope = f"pages {first}-{last} of {len(pages)}" if a.command == "pages" else f"all {len(pages)} pages"
+        print(f"pdf_facts: nothing matches '{a.what}'{(' --grep ' + repr(a.grep)) if a.grep else ''} in {pdf.name} ({scope} searched). NOT FOUND. Nothing in this document establishes it. "
+              f"Next: at most one more `find` with a different pattern (the first may simply have been the wrong words). If that is not found either, write nothing about it in the answer: "
+              f"no description, no 'not found' sentence, no derivation from it, no substitute description from elsewhere; leave the feature out. "
+              f"A search here is not evidence about any part this document does not cover (check that {pdf.name} is the document of the part you are asking about)."); return 3
     limit = a.limit if a.command == "find" else len(wanted)
     if a.command == "find":
         # AM275x 2026-11-26: only the first 12 blocks were shown and cut again with `head`; the two pages that held the answer were never seen. So the whole list of hits comes first.
         hit_pages = sorted({n for n, _ in wanted})
         heads = headings_for(pages, hit_pages[:INDEX_MAX])
-        print(f"ALL pages that match ({len(hit_pages)}); read the ones whose section fits with `pages N --grep REGEX`:")
+        print(f"ALL pages of {pdf.name} that match ({len(hit_pages)} of {len(pages)} pages); read the ones whose section fits with `pages N --grep REGEX`:")
         for n in hit_pages[:INDEX_MAX]:
             print(f"  p.{n}: {' | '.join(heads.get(n, [])[:3]) or '(no section heading found)'}")
         if len(hit_pages) > INDEX_MAX:

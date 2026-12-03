@@ -276,5 +276,30 @@ class ThinHarness(unittest.TestCase):
             self.assertEqual(formula_view.card(d, {"F1"}), "")
 
 
+class ReadLinesCoverage(unittest.TestCase):
+    def run_read(self, text, cite_range):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "w.json"; p.write_text(text)
+            r = subprocess.run([sys.executable, str(READ), f"{p}:{cite_range}"], capture_output=True, text=True)
+            return r.returncode, r.stdout
+
+    def test_range_past_the_end_reads_to_the_end_and_says_so(self):
+        rc, out = self.run_read('[{"e":"x"}]', "1-40")
+        self.assertEqual(rc, 0)
+        self.assertIn('w.json:1: [{"e":"x"}]', out)
+        self.assertIn("read lines 1-1 of 1 (end of file; the range asked for ran past it)", out)
+
+    def test_partial_read_names_what_was_not_read(self):
+        rc, out = self.run_read("a\nb\nc\n", "1-2")
+        self.assertEqual(rc, 0)
+        self.assertIn("read lines 1-2 of 3; lines 3-3 not read", out)
+
+    def test_start_past_the_end_is_still_an_error(self):
+        rc, out = self.run_read("a\nb\n", "5-6")
+        self.assertEqual(rc, 2)
+        self.assertIn("range outside the file (2 lines)", out)
+
+
 if __name__ == "__main__":
     unittest.main()

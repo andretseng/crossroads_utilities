@@ -21,9 +21,16 @@ class Pdf(unittest.TestCase):
         # AM275x v2r2: the pages with the answer were past the shown blocks
         p = subprocess.run([sys.executable, str(HERE / "pdf_facts.py"), str(PDF), "find", "oscillator", "--limit", "1"], capture_output=True, text=True, timeout=600)
         head = p.stdout.split("am2754-q1.pdf p.", 1)[0]
-        self.assertIn("ALL pages that match", head)
+        self.assertRegex(head, r"ALL pages of am2754-q1\.pdf that match \(\d+ of \d+ pages\)")
         self.assertRegex(head, r"p\.95: .*6\.12\.4\.1\.2")
         self.assertRegex(head, r"p\.99: .*Not Used")
+
+    def test_nothing_found_tells_the_model_to_stop_not_to_infer(self):
+        # Idc_A 2026-12-02: a part feature the datasheet does not contain was described anyway (run 10 DRV8300 65%/100%)
+        p = subprocess.run([sys.executable, str(HERE / "pdf_facts.py"), str(PDF), "find", "zzqxnonexistentphrase"], capture_output=True, text=True, timeout=600)
+        self.assertEqual(p.returncode, 3)
+        self.assertIn("NOT FOUND", p.stdout)
+        self.assertIn("write nothing about it in the answer", p.stdout)
 
     def test_too_many_pages_is_refused(self):
         p = subprocess.run([sys.executable, str(HERE / "pdf_facts.py"), str(PDF), "pages", "1-30"], capture_output=True, text=True, timeout=600)

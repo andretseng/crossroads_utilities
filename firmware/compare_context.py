@@ -8,9 +8,12 @@ handle drives is not established here. Standard library only."""
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 
 import syscfg_graph as G
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "foc"))   # FOC theory checks
 
 CALL = re.compile(r"\bDL_MCPWM_setCounterCompare\w*Value\s*\(([^;]*?)DL_MCPWM_COUNTER_COMPARE_(\d)([A-D])\s*,\s*([^;]*?)\)\s*;", re.S)
 TERM = re.compile(r"([+-]) ([\d.]+)\*(Cmp\w+)/P")
@@ -144,7 +147,9 @@ def lines_for_groups(groups: list[dict], cands: list[dict], dot: str) -> list[st
                     a, b = w.get((n, "A")), w.get((n, "B"))
                     if a and a == b and len(a) == 1:
                         out.append(f"    output {key}: compares {n}A and {n}B are both written with C = `{a[0]}` {g['where']}, so high fraction = {same} (it {'falls' if ' - ' in same else 'rises'} when C rises; output-action stage only, NOT physical switch duty)")
-    out.append("  Scope: 0 < C < P, output-action stage only (NOT physical upper-switch duty), before dead-band, trip and software force, and subject to integer compare quantization (e.g. int16_t cast); generated or runtime settings (such as period/prescaler changes) are not checked here; the switch or current this drives needs the circuit.")
+    out.append("  Scope: 0 < C < P, output-action stage only (NOT physical upper-switch duty), before dead-band, trip and software force, and subject to integer compare quantization (e.g. int16_t cast: in the high-fraction formulas above one count of C moves the fraction by 1/P; a C cast truncates toward zero, so for a non-negative value it lowers C by 0 to <1 count, an error of one sign only, never +-half a count); generated or runtime settings (such as period/prescaler changes) are not checked here; the switch or current this drives needs the circuit.")
+    import half_bridge_average
+    out.append(half_bridge_average.SENTENCE)
     return out
 
 
