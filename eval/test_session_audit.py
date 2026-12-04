@@ -52,6 +52,25 @@ class SessionAudit(unittest.TestCase):
                             ("bash", {"command": "cat a.c"}, "...")], "done")
         self.assertEqual(c["refusals"]["used"], 0)
 
+    def test_number_only_from_a_typed_script_is_not_backed(self):
+        # 2026-12-04 tool_gaps: 23 python -c computations whose constants the model typed
+        c = self.run_audit([("bash", {"command": "python3 -c 'print(105/0.026929521)'"}, "3899.09")], "That is 3899.09 counts.")
+        self.assertEqual(c["numbers"]["used"], 0)
+        self.assertIn("only in a script the model typed", c["numbers"]["missing"][0])
+
+    def test_open_item_never_tried_is_missing(self):
+        # 2026-12-04 bus-voltage run: the divider was "not established" (98% confidence, key question unanswered)
+        c = self.run_audit([("bash", {"command": "pdf_facts.py E63.pdf find PVD"}, "p.3")],
+                           "The PVD divider is not established. R53 value is not established.")
+        self.assertEqual((c["open items"]["used"], c["open items"]["should"]), (1, 2))
+        self.assertIn("R53", c["open items"]["missing"][0])
+
+    def test_open_item_of_a_part_without_document_is_listed_not_counted(self):
+        c = self.run_audit([("bash", {"command": "ls"}, "")], "The ZZQ9999 delay is not established; the ZZQ9999 delay is not established.")
+        self.assertEqual(c["open items"]["should"], 0)
+        self.assertEqual(len(c["open items"]["listed"]), 1)            # once, not twice
+        self.assertIn("no document of ZZQ9999", c["open items"]["listed"][0])
+
 
 if __name__ == "__main__":
     unittest.main()

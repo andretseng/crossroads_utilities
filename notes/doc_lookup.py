@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""doc_lookup.py PROJECT --build B --source FILE IDENT [IDENT ...] : what the documents say about a register or field.
+"""doc_lookup.py PROJECT --build B [--source FILE] IDENT [IDENT ...] : what the documents say about a register or field.
+
+--source is the C file whose macros name the identifier; default: the build's SysConfig-generated .c file. A register name alone
+prints the register and every field with its full description (2026-12-04 e63 runs: the model paged the TRM 51 times for field
+encodings that this tool holds, because --source was required and a register name printed only its title line).
 
 IDENT is what the code writes: an SDK field/value macro (GPTIMER_CTRCTL_REPEAT_REPEAT_1, CSL_EPWM_TBCTL_CTRMODE_MASK),
 a register path (TIMG4->COUNTERREGS.CTRCTL), REG.FIELD (CTRCTL.REPEAT) or a register name (CCPD).
@@ -199,6 +203,9 @@ def address_of(project: Path, build: str, source: str, expr: str) -> int | None:
         return None
 
 
+FULL = 1500    # a field description is printed whole (encodings such as SOCA_SEL options were cut at 220 characters)
+
+
 def bits(mask_text: str) -> str:
     m = re.search(r"0[xX]([0-9A-Fa-f]+)", mask_text or "")
     if not m:
@@ -216,10 +223,17 @@ def main(argv=None) -> int:
     try:
         project = Path(args[0]).expanduser().resolve()
         build = args[args.index("--build") + 1]
-        source = re.sub(r":\d+(?:-\d+)?$", "", args[args.index("--source") + 1])
     except (IndexError, ValueError):
         print(__doc__.splitlines()[0], file=sys.stderr)
         return 2
+    if "--source" in args:
+        source = re.sub(r":\d+(?:-\d+)?$", "", args[args.index("--source") + 1])
+    else:
+        gen = sorted((project / build / "syscfg").glob("*.c")) if (project / build / "syscfg").is_dir() else []
+        if not gen:
+            print(f"doc_lookup: no SysConfig-generated .c under {build}/syscfg; give --source FILE (a C file of the build)", file=sys.stderr)
+            return 2
+        source = gen[0].relative_to(project).as_posix()
     idents = [a for i, a in enumerate(args[1:], 1) if not a.startswith("--") and args[i - 1] not in ("--build", "--source")]
     defs, incs = macro_dump(project, build, source)
     names = known_names(project, build, source)
@@ -257,12 +271,14 @@ def main(argv=None) -> int:
         for doc, meta, regs in docs:                  # the register document, by name (no base address in the identifier)
             for r, f in index_by_name(regs, s["register"], s["field"]):
                 found_doc = True
-                subj = r["register"] + (f".{f['name']}" if f else "")
-                text = (f"{subj} [{f['bits']}] {f['type']} reset {f['reset']}: {f['description']}" if f
-                        else f"{r['register']} (offset {hex(r['offset'])}, reset {r['reset']}h): {r['description']}")
-                fid = ledger.record_fact("doc_lookup", args, "doc", meta["pdf"], r["page"] or 0, r["page"] or 0, subj, text, text=text,
-                                         name=subj, tool_path=me, extra={"source": doc, "match": "name", "page": r["page"]})
-                print(f"{'[' + fid + '] ' if fid else ''}{doc} p.{r['page']}: {text[:220]}")
+                rows = [f] if f else [None] + [x for x in r["fields"] if not x["name"].startswith("RESERVED")]
+                for f in rows:                         # a register alone: the register line and every field
+                    subj = r["register"] + (f".{f['name']}" if f else "")
+                    text = (f"{subj} [{f['bits']}] {f['type']} reset {f['reset']}: {f['description']}" if f
+                            else f"{r['register']} (offset {hex(r['offset'])}, reset {r['reset']}h): {r['description']}")
+                    fid = ledger.record_fact("doc_lookup", args, "doc", meta["pdf"], r["page"] or 0, r["page"] or 0, subj, text, text=text,
+                                             name=subj, tool_path=me, extra={"source": doc, "match": "name", "page": r["page"]})
+                    print(f"{'[' + fid + '] ' if fid else ''}{doc} p.{r['page']}: {text[:FULL]}")
         hits = vault_lines(dirs, s["register"], s["field"])
         for note, n, text, subj in hits:
             print(f"vault (knowledge, not evidence): {note.name}:{n}: {text}")

@@ -1,3 +1,4 @@
+import subprocess
 import contextlib
 import io
 import sys
@@ -45,3 +46,30 @@ class DocLookupEvidence(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+HERE = Path(__file__).resolve().parent
+E63 = Path.home() / "workspace_ccstheia/drone/escape32_drv8300_lp-am13e230x"
+
+
+@unittest.skipUnless((E63 / "Debug/syscfg").is_dir(), "e63 Debug build missing")
+class RegisterFieldsWithoutPaging(unittest.TestCase):
+    """2026-12-04 e63 runs: 51 TRM page reads for field encodings this tool holds (--source was required; a register name printed one line)."""
+
+    def run_tool(self, *idents):
+        return subprocess.run([sys.executable, str(HERE / "doc_lookup.py"), str(E63), "--build", "Debug", *idents],
+                              capture_output=True, text=True, timeout=300, cwd=str(E63))
+
+    def test_source_defaults_to_the_generated_file(self):
+        r = self.run_tool("SOCSEL.SOCA_SEL")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("SPRUJF2A p.1265: SOCSEL.SOCA_SEL [4:0]", r.stdout)
+
+    def test_register_name_lists_every_field(self):
+        out = self.run_tool("TZSEL").stdout
+        self.assertIn("TZSEL.OST2 [17]", out)
+        self.assertIn("TZSEL.CBC1 [0]", out)
+
+    def test_field_encoding_is_printed_whole(self):
+        out = self.run_tool("SOCSEL.SOCA_SEL").stdout
+        self.assertIn("counter equal to CMPC when the timer is incrementing", out)

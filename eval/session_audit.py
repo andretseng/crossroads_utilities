@@ -11,6 +11,10 @@ Each check derives "should use" from the session itself, so the denominator is c
                or the text of the schematic the model read).
   skills       every skill the model loaded (read its SKILL.md) should have at least one tool of its tool table used.
   refusals     after each harness refusal that names a tool, that tool should be used within the next 3 calls (not worked around).
+  open items   every "not established" in the answer should have been tried with a tool: a name it mentions (identifier, register,
+               designator) appears in some tool command. Items that name nothing checkable are listed, not counted.
+A number that only a script typed by the model printed (python -c, python - <<EOF, awk, bc) is not backed: the constants were typed by
+the model; c_eval.py evaluates the same expression with the build's own macros and logs it (2026-12-04 tool_gaps: 23 such scripts).
 Confidence = all used / all should x 100%. "Missing" lists every item not used, with what to use instead.
 Not judged: whether a fact is right (that is the grader's job); a number that a tool printed can still be misapplied.
 Standard library only."""
@@ -23,6 +27,9 @@ import sys
 from pathlib import Path
 
 SESS = Path.home() / ".pi/agent/sessions"
+RAW = Path.home() / "llm-wiki/RAW"
+GENERIC = {"PDF", "TRM", "SDK", "API", "CPU", "ISR", "GND", "PWM", "ADC", "MCU", "DAC", "GPIO", "SYSCLK", "MCLK", "FAQ", "FET", "GAN"}
+PART = re.compile(r"[A-Z]{2,5}\d{3,}[A-Z0-9]*")     # LMG3105, INA181, TCAN3413
 SKILLS = Path.home() / ".agents/pool/evidence/skills"
 NUM = re.compile(r"(?<![\w.])-?(0[xX][0-9A-Fa-f]+|\d+(?:\.\d+)?)(?![\w.]*[A-Za-z_]\w*\()")
 CITE = re.compile(r"[\w./-]+\.(?:c|h|cpp|hpp|s|S|asm|cmd|map|md|json|syscfg|py|pdf|png|txt)(?::\d+(?:\s*[-–]\s*\d+)?)?|\bp\.\s?\d+|\bpages?\s+\d+(?:\s*[-–]\s*\d+)?")
@@ -92,10 +99,18 @@ def as_float(s: str):
         return None
 
 
-def tool_numbers(calls) -> set:
+ADHOC = re.compile(r"python3?\s+-c\b|python3?\s+-\s*<<|\bawk\b|\bbc\b|node\s+-e\b")
+
+
+def adhoc(c) -> bool:
+    return c["name"] == "bash" and bool(ADHOC.search(c["cmd"])) and "utilities/" not in c["cmd"].split("|")[0].split("<<")[0]
+
+
+def tool_numbers(calls, scripts: bool = False) -> set:
+    """Numbers printed by tools; with scripts=True, numbers printed by scripts the model typed."""
     vals = set()
     for c in calls:
-        if c["name"] == "write":
+        if c["name"] == "write" or adhoc(c) != scripts:
             continue
         for m in NUM.finditer(c["result"]):
             f = as_float(m.group(1))
@@ -130,10 +145,13 @@ def audit(calls, answer: str, skills_dir: Path) -> dict:
     checks = {}
 
     pool = tool_numbers(calls)
+    script_pool = tool_numbers(calls, scripts=True)
     nums = numbers(answer)
     miss = sorted({n for n in nums if not matched(n, pool)}, key=lambda x: (len(x), x))
     checks["numbers"] = {"should": len(set(nums)), "used": len(set(nums)) - len(miss),
-                         "missing": [f"{n}: in no tool output (model arithmetic or memory): compute it with c_eval.py / value_origin.py" for n in miss]}
+                         "missing": [f"{n}: only in a script the model typed (its constants were typed): evaluate it with c_eval.py --at FILE:LINE 'EXPR'"
+                                     if matched(n, script_pool) else
+                                     f"{n}: in no tool output (model arithmetic or memory): compute it with c_eval.py / value_origin.py" for n in miss]}
 
     ids = sorted({i for i in IDENT.findall(answer) if ("_" in i or re.search(r"[a-z][A-Z]", i) or "->" in i or "." in i) and not re.fullmatch(r"[\w.-]+\.(?:c|h|py|md|pdf|syscfg)", i)})
     miss = [i for i in ids if not all(part in reads for part in re.split(r"->|\.", i))]
@@ -172,6 +190,34 @@ def audit(calls, answer: str, skills_dir: Path) -> dict:
             miss.append(f"call {i + 1} refused ({c['cmd'][:70]!r}); named {', '.join(sorted(named))}; next: "
                         + " | ".join(n["cmd"][:60] for n in nxt))
     checks["refusals"] = {"should": should, "used": should - len(miss), "missing": miss}
+    commands = "\n".join(c["cmd"] for c in calls)
+    docs = " ".join(p.name.lower() for p in RAW.glob("*")) if RAW.is_dir() else ""
+    opens, tried, info, seen = 0, 0, [], set()
+    for sent in re.split(r"(?<=[.;])\s+|\n", answer):
+        if not re.search(r"not established|not\s+determined|could not be established|unestablished", sent, re.I):
+            continue
+        short = " ".join(re.sub(r"[*`]", "", sent).split())[:140]
+        norm = re.sub(r"[^a-z0-9 ]", "", short.lower()).strip()
+        if norm in seen:                     # the same sentence in the body and the summary
+            continue
+        seen.add(norm)
+        keys = set(IDENT.findall(sent)) | set(DESIG.findall(sent)) | set(re.findall(r"\b[A-Z][A-Z0-9]{2,}(?:_[A-Z0-9]+)*(?:\.[A-Z0-9_]+)?\b", sent))
+        keys = {k for k in keys if len(k) > 2 and k not in GENERIC}
+        nodoc = sorted(k for k in keys if PART.fullmatch(k) and k.lower()[:6] not in docs)
+        if nodoc:                            # a part with no document in the vault: open for lack of a source, not of effort
+            info.append(f"(no document of {', '.join(nodoc)} in {RAW}) {short}")
+            continue
+        if not keys:
+            info.append(f"(names nothing checkable) {short}")
+            continue
+        opens += 1
+        hit = [k for k in keys if re.search(re.escape(k.split(".")[-1].split("->")[-1]), commands)]
+        if hit:
+            tried += 1
+        else:
+            info.append(f"not tried with any tool ({', '.join(sorted(keys))[:80]}): {short}")
+    checks["open items"] = {"should": opens, "used": tried, "missing": [m for m in info if m.startswith("not tried")],
+                            "listed": [m for m in info if not m.startswith("not tried")]}
     s = sum(v["should"] for v in checks.values())
     u = sum(v["used"] for v in checks.values())
     return {"checks": checks, "should": s, "used": u, "confidence": round(100.0 * u / s, 1) if s else None, "tool_calls": len(calls)}
