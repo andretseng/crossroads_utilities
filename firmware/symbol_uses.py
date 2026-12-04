@@ -30,11 +30,72 @@ def code_of(line: str) -> str:
     return re.sub(r"/\*.*?\*/", "", re.sub(r"//.*", "", line)).strip()
 
 
+def record_fields(ast) -> dict:
+    """{struct type key: [field names in declaration order]} from the RecordDecl definitions, keyed by `struct NAME` and by the
+    typedef id that names the struct (InitListExpr carries desugaredQualType and typeAliasDeclId, never the field names)."""
+    by_id, by_key, typedefs = {}, {}, []
+
+    def walk(n):
+        if isinstance(n, dict):
+            if n.get("kind") == "RecordDecl" and n.get("completeDefinition"):
+                fields = [x.get("name", "") for x in n.get("inner", []) or [] if x.get("kind") == "FieldDecl"]
+                by_id[n.get("id")] = fields
+                if n.get("name"):
+                    by_key[f"{n.get('tagUsed', 'struct')} {n['name']}"] = fields
+            if n.get("kind") == "TypedefDecl":
+                typedefs.append(n)
+            for c in n.get("inner", []) or []:
+                walk(c)
+    for n in ast:
+        walk(n)
+    for t in typedefs:                       # typedef struct {...} NAME: the record is found through the typedef's own id
+        decl = None
+        stack = list(t.get("inner", []) or [])
+        while stack and decl is None:
+            x = stack.pop()
+            decl = (x.get("decl") or {}).get("id") if x.get("kind") == "RecordType" else None
+            stack += x.get("inner", []) or []
+        if decl in by_id:
+            by_key[t.get("id")] = by_id[decl]
+    return by_key
+
+
 def uses_in(ast, names: set | None, this_file: str):
-    """[(symbol, function, file, line)] for compiled references to `names` (every reference when names is None)."""
+    """[(symbol, function, file, line)] for compiled references to `names` (every reference when names is None).
+    A field set by a struct initializer (`.gdVolSF = DRV8300_VOLTAGE_SF`, or positionally) is a use of that field at the line of its value
+    (2026-12-04: the designated initializer that sets gdVolSF was missing, so the value's origin looked unwritten)."""
     out = []
     last_file = this_file
     line_maps = {}
+    fields_of = record_fields(ast)
+
+    def line_of(begin, node_file):
+        use_loc = begin.get("expansionLoc") or begin  # macro use: invocation site
+        file = Path(use_loc.get("file") or begin.get("file") or node_file).resolve()
+        if use_loc.get("line") is not None:
+            return file, use_loc["line"]
+        if use_loc.get("offset") is not None and file.is_file():
+            if file not in line_maps:
+                line_maps[file] = c_facts._make_offset_to_line(file.read_text(errors="replace"))
+            return file, line_maps[file](use_loc["offset"])
+        return file, None
+
+    def init_list(n, fn, node_file):
+        t = n.get("type") or {}
+        fields = fields_of.get(t.get("typeAliasDeclId")) or fields_of.get(t.get("desugaredQualType") or t.get("qualType"))
+        if not fields:
+            return
+        kids = n.get("inner", []) or []
+        if n.get("field"):                   # union initializer: clang names the member
+            pairs = [(n["field"].get("name"), kids[0])] if kids else []
+        else:
+            pairs = list(zip(fields, kids))
+        for name, k in pairs:
+            if k.get("kind") == "ImplicitValueInitExpr" or not name or (names is not None and name not in names):
+                continue
+            file, line = line_of((k.get("range") or {}).get("begin") or {}, node_file)
+            if line is not None:
+                out.append((name, fn, str(file), line))
 
     def walk(n, fn, parent_file):
         nonlocal last_file
@@ -49,20 +110,13 @@ def uses_in(ast, names: set | None, this_file: str):
                 last_file = explicit_file
             if n.get("kind") == "FunctionDecl" and n.get("name") and any(x.get("kind") == "CompoundStmt" for x in n.get("inner", []) or []):
                 fn = n["name"]
+            if n.get("kind") == "InitListExpr":
+                init_list(n, fn, node_file)
             if n.get("kind") in ("DeclRefExpr", "MemberExpr"):
                 nm = ((n.get("referencedDecl") or {}).get("name")
                       if n.get("kind") == "DeclRefExpr" else n.get("name"))
                 if names is None or nm in names:
-                    use_loc = begin.get("expansionLoc") or begin  # macro use: invocation site
-                    file = Path(use_loc.get("file") or begin.get("file") or node_file).resolve()
-                    if use_loc.get("line") is not None:
-                        line = use_loc["line"]
-                    elif use_loc.get("offset") is not None and file.is_file():
-                        if file not in line_maps:
-                            line_maps[file] = c_facts._make_offset_to_line(file.read_text(errors="replace"))
-                        line = line_maps[file](use_loc["offset"])
-                    else:
-                        line = None
+                    file, line = line_of(begin, node_file)
                     if line is not None:
                         out.append((nm, fn, str(file), line))
             for c in n.get("inner", []) or []:
@@ -73,7 +127,7 @@ def uses_in(ast, names: set | None, this_file: str):
 
 
 CACHE = Path.home() / ".cache" / "utilities" / "symbol_uses"
-CACHE_VERSION = "1"
+CACHE_VERSION = "2"   # 2: struct initializer fields
 
 
 def deps_key(builddir: Path, src: Path, ac: str, af) -> str | None:
@@ -171,6 +225,10 @@ def main(argv=None) -> int:
         print(f"(scope: explicit identifier references in {scanned} compiled C files only; does not rule out pointer/struct-alias access, assembly/linker/debugger reads, or board hardware)")
     for s in missing:
         print(f"{s}: no compiled C code of this build ({scanned} source files) uses it; the linker script or an assembly file may (read those with link_facts.py / asm_view.py)")
+    if missing:
+        print(f"(scope: explicit identifier references in {scanned} compiled C files only. A pad or peripheral can still be used by hardware routing that "
+              "no C code names (input/output X-BAR, comparator to trip zone, ADC trigger): pin_facts.py PROJECT --build B lists each pad's route, "
+              "syscfg_graph.py PROJECT --build B from NODE follows one)")
     return 0
 
 

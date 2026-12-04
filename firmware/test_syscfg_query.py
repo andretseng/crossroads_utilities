@@ -33,5 +33,32 @@ class Query(unittest.TestCase):
         self.assertIn("ERROR", r)
 
 
+
+E63 = Path.home() / "workspace_ccstheia/drone/escape32_drv8300_lp-am13e230x"
+
+
+@unittest.skipUnless((E63 / "Debug/syscfg/ti_sdk_dl_config.c").is_file(), "e63 Debug build missing")
+class RuntimeWrites(unittest.TestCase):
+    """2026-12-04 e63 trip-path run: `pwmFreq = 10.00 kHz` was taken as the running frequency (ISR 100 us, fault seen in 6 ms);
+    HAL_setupPWMs() writes the period 1666 at run time (60.02 kHz). The SysConfig value must come with its run-time writes."""
+    def query(self, *names):
+        r = subprocess.run([sys.executable, str(HERE / "syscfg_query.py"), str(E63), "--build", "Debug", *names],
+                           capture_output=True, text=True, timeout=600)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def test_pwm_frequency_shows_the_run_time_period_and_its_frequency(self):
+        out = self.query("get", "mcpwm1.timeBase.pwmFreq")
+        self.assertIn("is the value of the generated init only", out)
+        self.assertIn("HAL_setupPWMs() hal.c:173", out)
+        self.assertIn("pwmPeriod = 1666 (halFOCConfig_M1.pwmCfg, system_config.c:125)", out)
+        self.assertIn('mcpwm1.timeBase.pwmFreq = "60.02 kHz"', out)
+
+    def test_unlisted_property_says_run_time_writes_were_not_checked(self):
+        out = self.query("get", "mcpwm1.timeBase.phaseShiftValue")
+        self.assertNotIn("run time:", out)
+        self.assertIn("run-time writes checked only for:", out)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -20,6 +20,28 @@ CALL_NAME = re.compile(r"\bDL_MCPWM_setCounterCompare\w*Value\b")
 # setters of this IP (period, clock, compare, actions, dead band, trigger, force); compare values written by the FOC loop are listed separately
 SETTER_API = re.compile(r"^DL_MCPWM_(?:set|configure|enable|disable|force)(?!CounterCompare\w*Value$)\w*$")   # clear* only acknowledges flags
 
+# SysConfig properties of this IP that compiled code may rewrite at run time (2026-12-04, e63 trip-path run: `pwmFreq = 10.00 kHz` from
+# SysConfig was taken as the running frequency; HAL_setupPWMs() writes the period 1666 = 60 kHz). syscfg_query.py prints, next to each
+# matching property, the run-time writes overwrite_trace.py finds. `writes`: setter / field names (exact, case-insensitive) that write
+# the same register; `value_fields`: fields whose constant is the value written; `whatif`: the SysConfig property to set to that value
+# so SysConfig itself recomputes the derived ones (frequency). Only the properties listed here are checked.
+RUNTIME_PROPS = [
+    {"prop": r"\.timeBase\.(?:periodValue|pwmFreq|pwmPeriod)$",
+     "what": "time-base period (TBPRD)",
+     "writes": r"^(?:DL_MCPWM_setTimeBasePeriod(?:Active|Shadow)?|periodValue|pwmPeriod)$",
+     "value_fields": r"^(?:pwmPeriod|periodValue)$",
+     "whatif": "timeBase.periodValue",
+     "recompute": ["timeBase.pwmFreq", "timeBase.periodValue"]},
+    {"prop": r"\.timeBase\.(?:clockDivider|hsClockDivider|tbClkFreq)$",
+     "what": "time-base clock prescaler (TBCTL CLKDIV/HSPCLKDIV)",
+     "writes": r"^(?:DL_MCPWM_setClockPrescaler|clockDivider|hsClockDivider)$",
+     "value_fields": None, "whatif": None, "recompute": []},
+    {"prop": r"\.timeBase\.counterMode$",
+     "what": "time-base counter mode (TBCTL CTRMODE)",
+     "writes": r"^(?:DL_MCPWM_setTimeBaseCounterMode|counterMode)$",
+     "value_fields": None, "whatif": None, "recompute": []},
+]
+
 
 def is_compare_call(name: str) -> bool:
     """Return True when a call name matches a compare-write API handled by this adapter."""

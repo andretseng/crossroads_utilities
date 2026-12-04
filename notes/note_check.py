@@ -52,16 +52,17 @@ def _frontmatter_findings(text: str) -> list[dict]:
 
 
 def _wikilink_findings(text: str, vault: Path) -> list[dict]:
-    """Every [[target]] that does not resolve to <target>.md under VAULT."""
+    """Every [[target]] that resolves to no file under VAULT, the way Obsidian links: a note by base name (<target>.md),
+    a vault-relative path with or without .md (folder/note, RAW/x.pdf), or an attachment by its file name (x.pdf, y.png)."""
     findings: list[dict] = []
-    # Index every .md under VAULT by its base name (e.g. "Other note.md").
-    md_files = {p.name: p for p in vault.rglob("*.md")}
+    names = {p.name for p in vault.rglob("*") if p.is_file() and ".git" not in p.parts}
     for line_no, line in enumerate(text.split("\n"), 1):
         for match in WIKILINK.finditer(line):
             target = match.group(1).split("|")[0].split("#")[0].strip()
             if not target:
                 continue
-            if f"{target}.md" not in md_files:
+            base = target.rsplit("/", 1)[-1]
+            if not ((vault / target).is_file() or (vault / f"{target}.md").is_file() or f"{base}.md" in names or base in names):
                 findings.append({"kind": "wikilink", "line": line_no,
                                  "detail": f"unresolved link [[{match.group(1)}])"})
     return findings
@@ -130,7 +131,7 @@ def check_note(note_path: Path, vault: Path, roots: list[str]) -> list[dict]:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(argv if argv is not None else sys.argv[1:])
-    if not argv or "--json" not in argv:
+    if not argv:
         print("usage: note_check.py NOTE --vault VAULT [--root DIR ...] [--json]", file=sys.stderr)
         return 2
     note_path = None

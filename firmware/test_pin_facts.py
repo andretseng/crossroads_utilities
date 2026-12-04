@@ -1,4 +1,4 @@
-import os, subprocess, sys, tempfile, unittest
+import os, re, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -54,3 +54,33 @@ class SyscfgNamed(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+E63 = Path.home() / "workspace_ccstheia/drone/escape32_drv8300_lp-am13e230x"
+
+
+@unittest.skipUnless((E63 / "Debug/syscfg/internalConnections.dot").is_file(), "e63 Debug build missing")
+class PinRoutes(unittest.TestCase):
+    """2026-12-04 e63 pinmux run: PB13's second SysConfig line (inputxbar2) was dropped and no route was printed, so the model searched
+    C code only and called the EN/FLT pad unused although SysConfig routes it to the MCPWM trip zone."""
+    def run_tool(self, *args):
+        r = subprocess.run([sys.executable, str(HERE / "pin_facts.py"), str(E63), *args], capture_output=True, text=True, timeout=300)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return {l.split()[0]: l for l in r.stdout.splitlines() if re.match(r"^P[A-D]\d", l)}, r.stdout
+
+    def test_fault_pad_shows_its_second_assignment_and_trip_route(self):
+        pads, _ = self.run_tool("--build", "Debug")
+        self.assertIn('inputxbar2.inputxbarGpio', pads["PB13"])
+        self.assertIn("route: PB13 -> INPUTXBAR2 -> PWMXBAR2 -> TZ2 -> PWM4_TripZone", pads["PB13"])
+
+    def test_current_pad_route_keeps_the_invert_label(self):
+        pads, _ = self.run_tool("--build", "Debug")
+        self.assertIn("CMPSS3_CTRIPH -> PWMXBAR3 -> TZ3 (Invert) -> PWM4_TripZone", pads["PA16"])
+
+    def test_output_pad_shows_what_drives_it(self):
+        pads, _ = self.run_tool("--build", "Debug")
+        self.assertIn("driven by: PA16 -> CMPSS3_COMPH (P) -> CMPSS3_CTRIPOUTH -> OUTPUTXBAR5 -> PA22", pads["PA22"])
+
+    def test_without_build_it_says_routes_are_not_shown(self):
+        _, out = self.run_tool()
+        self.assertIn("routes not shown: add --build B", out)
