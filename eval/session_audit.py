@@ -106,17 +106,62 @@ def adhoc(c) -> bool:
     return c["name"] == "bash" and bool(ADHOC.search(c["cmd"])) and "utilities/" not in c["cmd"].split("|")[0].split("<<")[0]
 
 
+def own_files(calls) -> set:
+    return {c["cmd"] for c in calls if c["name"] in ("write", "edit") and c["cmd"]}
+
+
+def reads_own(c, own: set) -> bool:
+    """A read of a file the model wrote itself (its answer read back) is not evidence for what is in it."""
+    return any(p in c["cmd"] for p in own)
+
+
 def tool_numbers(calls, scripts: bool = False) -> set:
     """Numbers printed by tools; with scripts=True, numbers printed by scripts the model typed."""
-    vals = set()
+    vals, own = set(), own_files(calls)
     for c in calls:
-        if c["name"] == "write" or adhoc(c) != scripts:
+        if c["name"] == "write" or adhoc(c) != scripts or reads_own(c, own):
             continue
         for m in NUM.finditer(c["result"]):
             f = as_float(m.group(1))
             if f is not None:
                 vals.add(f)
     return vals
+
+
+TRIVIAL = {0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 100.0, 1000.0, 1e6, 1e9, 1e-3, 1e-6, 1e-9}
+
+
+def script_numbers(calls, pool: set) -> tuple[set, dict]:
+    """Scripts the model typed, split by their constants (2026-12-04 task 11: 42 answer numbers from scripts whose constants were read
+    from tools). A script whose every numeric constant is in a tool output, in the output of an already traced script (a chained
+    computation), or is a small integer or a power of ten, is traced: its printed numbers count as backed. Otherwise each printed number
+    maps to the constants that came from nowhere."""
+    own = own_files(calls)
+    scripts = []
+    for c in calls:
+        if c["name"] == "write" or not adhoc(c) or reads_own(c, own):
+            continue
+        code = c["cmd"].split("<<", 1)[-1] if "<<" in c["cmd"] else c["cmd"]
+        outs = [f for f in (as_float(m.group(1)) for m in NUM.finditer(c["result"])) if f is not None]
+        scripts.append(({m.group(1) for m in NUM.finditer(code)}, outs))
+    traced, done = set(), set()
+    while True:
+        known = pool | traced
+        new = [i for i, (consts, _) in enumerate(scripts) if i not in done
+               and all(as_float(k) in TRIVIAL or matched(k, known) for k in consts)]
+        if not new:
+            break
+        for i in new:
+            done.add(i)
+            traced.update(scripts[i][1])
+    untraced = {}
+    for i, (consts, outs) in enumerate(scripts):
+        if i in done:
+            continue
+        loose = sorted(k for k in consts if as_float(k) not in TRIVIAL and not matched(k, pool | traced))
+        for f in outs:
+            untraced.setdefault(f, set()).update(loose)
+    return traced, untraced
 
 
 def matched(v: str, pool: set) -> bool:
@@ -141,17 +186,22 @@ def skill_tools(skills_dir: Path) -> dict:
 
 
 def audit(calls, answer: str, skills_dir: Path) -> dict:
-    reads = "\n".join(c["result"] for c in calls if c["name"] != "write")
+    own = own_files(calls)
+    reads = "\n".join(c["result"] for c in calls if c["name"] != "write" and not reads_own(c, own))
     checks = {}
 
     pool = tool_numbers(calls)
-    script_pool = tool_numbers(calls, scripts=True)
+    traced, untraced = script_numbers(calls, pool)
     nums = numbers(answer)
-    miss = sorted({n for n in nums if not matched(n, pool)}, key=lambda x: (len(x), x))
-    checks["numbers"] = {"should": len(set(nums)), "used": len(set(nums)) - len(miss),
-                         "missing": [f"{n}: only in a script the model typed (its constants were typed): evaluate it with c_eval.py --at FILE:LINE 'EXPR'"
-                                     if matched(n, script_pool) else
-                                     f"{n}: in no tool output (model arithmetic or memory): compute it with c_eval.py / value_origin.py" for n in miss]}
+    miss = sorted({n for n in nums if not matched(n, pool) and not matched(n, traced)}, key=lambda x: (len(x), x))
+
+    def why(n):
+        loose = sorted({k for f, ks in untraced.items() if matched(n, {f}) for k in ks})
+        if loose:
+            return (f"{n}: from a script the model typed whose constant(s) {', '.join(loose[:4])} appear in no tool output: "
+                    f"read them with a tool, or evaluate it with c_eval.py --at FILE:LINE 'EXPR'")
+        return f"{n}: in no tool output (model arithmetic or memory): compute it with c_eval.py / value_origin.py"
+    checks["numbers"] = {"should": len(set(nums)), "used": len(set(nums)) - len(miss), "missing": [why(n) for n in miss]}
 
     ids = sorted({i for i in IDENT.findall(answer) if ("_" in i or re.search(r"[a-z][A-Z]", i) or "->" in i or "." in i) and not re.fullmatch(r"[\w.-]+\.(?:c|h|py|md|pdf|syscfg)", i)})
     miss = [i for i in ids if not all(part in reads for part in re.split(r"->|\.", i))]

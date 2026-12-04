@@ -56,7 +56,33 @@ class SessionAudit(unittest.TestCase):
         # 2026-12-04 tool_gaps: 23 python -c computations whose constants the model typed
         c = self.run_audit([("bash", {"command": "python3 -c 'print(105/0.026929521)'"}, "3899.09")], "That is 3899.09 counts.")
         self.assertEqual(c["numbers"]["used"], 0)
-        self.assertIn("only in a script the model typed", c["numbers"]["missing"][0])
+        self.assertIn("from a script the model typed", c["numbers"]["missing"][0])
+
+    def test_reading_back_its_own_answer_backs_nothing(self):
+        # 2026-12-04 task 11: the model read its answer file back and its own numbers counted as tool output
+        calls = sa.load(session([("write", {"path": "/tmp/orca-ops/answer-1.md", "content": "Trips at 13.96 A."}, "ok"),
+                                 ("read", {"path": "/tmp/orca-ops/answer-1.md"}, "Trips at 13.96 A.")]))
+        c = sa.audit(calls, sa.answer_of(calls, None), Path(tempfile.mkdtemp()))["checks"]
+        self.assertEqual(c["numbers"]["used"], 0)
+
+    def test_script_whose_constants_all_come_from_tools_is_backed(self):
+        # 2026-12-04 task 11: 42 answer numbers came from scripts; their constants (0.0003 ohm, gain 50, 3.3 V) were read from the transcription
+        c = self.run_audit([("read", {"path": "/tmp/schematic.md"}, "shunt 0.0003 Ohm, INA181A2 gain 50, VDDA 3.3 V, 12-bit: 4096 codes"),
+                            ("bash", {"command": "python3 -c 'print(0.0003*50*4096/3.3)'"}, "18.618181818")],
+                           "That is 18.618 counts/A.")
+        self.assertEqual(c["numbers"]["missing"], [])
+
+    def test_chained_script_is_traced_through_the_first(self):
+        c = self.run_audit([("read", {"path": "/tmp/schematic.md"}, "shunt 0.0003 Ohm, gain 50, 3.3 V, 4096 codes; DACH = offset + 260"),
+                            ("bash", {"command": "python3 -c 'print(0.0003*50*4096/3.3)'"}, "18.618181818"),
+                            ("bash", {"command": "python3 -c 'print(260/18.618181818)'"}, "13.96484375")],
+                           "It trips at 13.96 A.")
+        self.assertEqual(c["numbers"]["missing"], [])     # 18.618181818 is backed only through the first script
+
+    def test_script_with_a_constant_from_nowhere_names_that_constant(self):
+        c = self.run_audit([("read", {"path": "/tmp/schematic.md"}, "shunt 0.0003 Ohm, gain 50"),
+                            ("bash", {"command": "python3 -c 'print(0.0003*50*4096/3.6)'"}, "17.066666667")], "That is 17.07 counts/A.")
+        self.assertIn("3.6", c["numbers"]["missing"][0])
 
     def test_open_item_never_tried_is_missing(self):
         # 2026-12-04 bus-voltage run: the divider was "not established" (98% confidence, key question unanswered)
