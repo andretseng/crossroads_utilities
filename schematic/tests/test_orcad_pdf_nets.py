@@ -126,6 +126,16 @@ class Synthetic(unittest.TestCase):
         names = {round(p["tip"].x): p["name"] for p in pins_of(T.page_nets(pg), "U1")}
         self.assertEqual(names, {90: "REF", 130: "OUT"})
 
+    def test_earth_glyph_needs_shrinking_bars(self):
+        P = fitz.Point
+        earth = [(P(-5.5, 0), P(5.5, 0)), (P(-3.85, 1.6), P(3.85, 1.6)), (P(-2.2, 3.2), P(2.2, 3.2)), (P(-0.5, 4.9), P(0.5, 4.9))]
+        self.assertTrue(T.is_earth(P(0, 0), 0, 1, earth))
+        self.assertTrue(T.is_earth(P(0, -5.5), 0, 1, earth))   # end of a stem above the glyph
+        plates = [(P(-5.5, 0), P(5.5, 0)), (P(-5.5, 5.5), P(5.5, 5.5))]   # E63 p.3: two equal 10.9 pt bars are not ground
+        self.assertFalse(T.is_earth(P(0, 0), 0, 1, plates))
+        self.assertFalse(T.is_earth(P(0, 0), 0, -1, earth))    # glyph behind the end, not beyond it
+        self.assertFalse(T.is_earth(P(3, 0), 0, 1, earth))     # bars not centred on the approach line
+
     def test_other_family_fails_loudly(self):
         pg = self.doc.new_page(width=300, height=200)
         pg.draw_line(fitz.Point(10, 10), fitz.Point(50, 10), color=(0, 0.59, 0))
@@ -172,7 +182,8 @@ class E63Page(unittest.TestCase):
         self.assertTrue({"R22", "C24"} <= refs_on("VS_AN"))
         self.assertTrue({"R23", "C24"} <= refs_on("VS_AP"))
         self.assertTrue(any({r for r, _ in n["pins"]} == {"R22", "R74"} for n in self.r["nets"]))
-        self.assertTrue(any({r for r, _ in n["pins"]} == {"R13", "R74"} and n["unnamed_symbol"] for n in self.r["nets"]))
+        # the shunt's far end goes to an earth glyph with no printed name: named by the glyph (2026-12-08)
+        self.assertTrue(any({"R13", "R74"} <= {r for r, _ in n["pins"]} and T.EARTH in n["labels"] for n in self.r["nets"]))
 
     def test_u7_has_its_six_pins_only(self):
         self.assertEqual(sorted(p["pin"] for p in self.r["pins"] if p["ref"] == "U7"), ["1", "2", "3", "4", "5", "6"])
@@ -262,7 +273,21 @@ class E63Page(unittest.TestCase):
         out = subprocess.run([sys.executable, str(HERE / "orcad_pdf_nets.py"), str(E63), "--page", "1", "--part", "R13"],
                              capture_output=True, text=True, timeout=300).stdout
         self.assertIn("CS_A", out)
-        self.assertIn("+unnamed-symbol", out)                   # the other end: R74 and a ground symbol without a printed name
+        self.assertIn(T.EARTH, out)                             # the other end: R74 and an earth glyph without a printed name
+
+    def test_earth_glyphs_join_one_ground_across_pages(self):
+        # 2026-12-08: 80 ground symbols without printed names stayed 80 separate '?gnd' nets, so U12.49 (VSS) looked unconnected.
+        # The earth glyph joins them; the same pins must end on one net, and no named signal may be pulled into it.
+        nets = T.doc_nets(fitz.open(E63), [1, 2, 3])
+        gnd = [n for n in nets if T.EARTH in n["names"]]
+        self.assertEqual(len(gnd), 1)
+        g = gnd[0]
+        self.assertEqual(g["names"], [T.EARTH])                 # no printed signal name merged in
+        self.assertEqual(g["pages"], [1, 2, 3])
+        pins = {(r, p) for r, p, _ in g["pins"]}
+        self.assertIn(("U12", "49"), pins)                      # MCU VREFLO/VSS/VSSA
+        self.assertIn(("U7", "2"), pins)                        # INA181 GND
+        self.assertFalse(any(n["unnamed_symbol"] for n in nets))   # every unnamed symbol on E63 is an earth glyph
 
 
 @unittest.skipUnless(ALTIUM.is_file(), "Altium pdf missing")

@@ -158,14 +158,21 @@ def build(root: Path) -> dict:
     (root / "recon.c").write_text("int Fn_A(void); int Fn_B(void);\n")
     lists = root / "listings"
     lists.mkdir()
-    (lists / "-Og.txt").write_text(MATCH)
-    (lists / "-O1.txt").write_text(SHIFT)
-    (lists / "-O2.txt").write_text(WORSE)
-    (lists / "-O3.txt").write_text(WORSE)
+    ALL = ("-O0", "-Og", "-O1", "-O2", "-O3", "-Os", "-Oz")                     # every sweep compiles all seven levels
+    for lvl in ALL:
+        (lists / f"{lvl}.txt").write_text(MATCH if lvl == "-Og" else SHIFT if lvl == "-O1" else WORSE)
     nomatch = root / "nomatch"
     nomatch.mkdir()
-    for lvl in ("-Og", "-O1", "-O2", "-O3"):
+    for lvl in ALL:
         (nomatch / f"{lvl}.txt").write_text(SHIFT if lvl == "-Og" else WORSE)
+    near = root / "near"            # best level 1 offset off (E=2), the other levels far (D=6)
+    near.mkdir()
+    for lvl in ALL:
+        (near / f"{lvl}.txt").write_text(MATCH.replace("strb.w\tr2, [r3, #16]", "strb.w\tr2, [r3, #17]") if lvl == "-Og" else WORSE)
+    tie = root / "tie"              # 8th AES run: the scope compiles the same at two levels
+    tie.mkdir()
+    for lvl in ALL:
+        (tie / f"{lvl}.txt").write_text(MATCH if lvl in ("-Og", "-O1") else WORSE)
     # both .o define Fn_A: the merge must refuse rather than drop one
     (root / "dup1.o").write_text("dup")
     (root / "dup2.o").write_text("dup")
@@ -204,7 +211,7 @@ exit 0
         os.chmod(root / f, 0o755)
     return {"sdk": root / "sdk", "orig": root / "orig.s", "src": root / "recon.c",
             "readelf": root / "fake_readelf", "objdump": root / "fake_objdump", "cc": root / "fake_cc",
-            "listings": lists, "nomatch": nomatch, "root": root}
+            "listings": lists, "nomatch": nomatch, "near": near, "tie": tie, "root": root}
 
 
 def run(fx: dict, *args, listings=None, fail_level=None, env_extra=None):
@@ -233,16 +240,15 @@ def fake_cases():
     tmp = Path(tempfile.mkdtemp(prefix="sweep-test-"))
     fx = build(tmp)
 
-    rc, out = run(fx, *sweep_args(fx, "--levels", "-O0,-Og,-O1,-O2"), fail_level="-O0")
-    check(rc == 0, "a level that reproduces the original -> exit 0", out)
+    rc, out = run(fx, *sweep_args(fx))
+    check(rc == 0, "exactly one level reproduces the original and the others are far -> exit 0", out)
     for pat, why in [
         (r"level\s+compile  functions OK/compared  field-op diffs", "the table header"),
-        (r"^-O0 +FAILED(\s+-){5}\s+\S+/level_-O0\.log$", "the level that failed to compile is a row of dashes pointing at its log"),
-        (r"fake_cc: error: -O0 is not supported", "the compiler's own error is printed, not hidden"),
         (r"^-Og +ok +2/2 +0 +0 +0 +0", "the matching level: 2/2 functions, 0 differences"),
         (r"^-O1 +ok +1/2 +[1-9]", "the level with a shifted offset differs"),
-        (r"best level -Og \(2 of 2 in-scope functions match; field-op differences 0\)", "the best level is named"),
-        (r"SWEEP PASS", "the verdict line"),
+        (r"^-Oz +ok", "all seven levels are swept"),
+        (r"exact match at -Og only", "the single exact level is stated"),
+        (r"SWEEP PASS: LEVEL -Og \(recon error 0, distance to -O1 [1-9]", "the PASS names the level with the distance rule"),
     ]:
         check(re.search(pat, out, re.M) is not None, f"output matches {why}", f"pattern {pat!r} not in\n{out}")
     logs = re.findall(r"/tmp/\S*recon-sweep-\S+/level_-Og\.log", out)
@@ -251,25 +257,47 @@ def fake_cases():
     check(re.search(r"NOTE --cflags carries no -mcpu", out) is None,
           "explicit --cflags containing -mcpu raises no warning", out)
 
-    rc, out = run(fx, *sweep_args(fx, "--levels", "-Og,-O1,-O2"), listings=fx["nomatch"])
-    check(rc == 2 and "no level matches exactly; closest is -Og" in out and "SWEEP FAIL" in out,
-          "no matching level -> exit 2 and the closest (fewest differences) is named", out)
+    # 8th AES run 2026-12-08: every level failed to compile, only '1 error generated.' was shown, the model compiled -O2 by hand
+    rc, out = run(fx, *sweep_args(fx), fail_level="-O0")
+    check(rc == 2 and "SWEEP INCOMPLETE: -O0 did not compile" in out and "No level is named" in out
+          and "SWEEP PASS" not in out and "LEVEL -Og" not in out,
+          "a level that did not compile -> SWEEP INCOMPLETE, exit 2, no level named even though -Og matches", out)
+    check(re.search(r"^-O0 +FAILED(\s+-){5}\s+\S+/level_-O0\.log$", out, re.M) is not None
+          and "fake_cc: error: -O0 is not supported" in out, "the failed row and the compiler's first error line are shown", out)
+    log0 = re.findall(r"\S+/level_-O0\.log", out)
+    check(log0 and "fake_cc: error" in Path(log0[0]).read_text(), "the level's log holds the full compiler output", out)
+
+    rc, out = run(fx, *sweep_args(fx), listings=fx["tie"])
+    check(rc == 2 and "LEVEL NOT DETERMINED: the in-scope functions match exactly at -Og, -O1" in out and "SWEEP PASS" not in out,
+          "an exact match at two levels names neither (8th AES run: tiny scope matched -Og..-Oz, PASS named -O2)", out)
+
+    rc, out = run(fx, *sweep_args(fx, "--levels=-O0,-O2"))
+    check(rc == 2 and "--levels was removed" in out, "--levels is refused with the reason (AES runs 6 and 8)", out)
+    rc, out = run(fx, *sweep_args(fx, "--allow", "str.w:#8"))
+    check(rc == 2 and "refused with --sweep-opt" in out, "waivers are refused on a sweep (6th AES run: 37 waivers)", out)
+
+    rc, out = run(fx, *sweep_args(fx), listings=fx["nomatch"])
+    check(rc == 2 and "no level matches exactly; fewest differences at -Og" in out and "SWEEP FAIL" in out,
+          "no matching level -> exit 2 and the level with the fewest differences is shown", out)
+    # AES-CCM 2026-12-08: -Og and -O1 differ less than the recon's own error, the sweep ranked -O1 first and the
+    # answer named -O1 (the original is -Og). Here E=3 (SHIFT vs orig) and D=5 (SHIFT vs WORSE): no level is named.
+    check("LEVEL NOT DETERMINED: -Og or -O0" in out and "do not name one" in out and "LEVEL -Og:" not in out,
+          "recon error not under half the distance between the two best levels -> no level is named", out)
+    rc, out = run(fx, *sweep_args(fx), listings=fx["near"])
+    check(rc == 2 and "LEVEL -Og: recon error 2 is under half the distance between -Og and -O0 (6)" in out,
+          "recon error well under the distance between the levels -> the best level is named with both numbers", out)
     check(out.count("level    compile") == 1, "one table, not one per level", out)
 
     rc, out = run(fx, "--sweep-opt", "--orig", str(fx["orig"]), "--recon-src", str(fx["src"]),
                   "--cc", str(fx["cc"]), "--cflags", "-Wall")
     check(rc == 2 and "--functions" in out, "--sweep-opt without --functions is refused (the scope must be stated)", out)
 
-    rc, out = run(fx, *sweep_args(fx, "--levels=-O9,-Og"))
-    check(rc == 2 and "is not one of -O0, -Og, -O1, -O2, -O3, -Os, -Oz" in out,
-          "a level outside the swept set (-O9) is refused by name", out)
-
-    rc, out = run(fx, *sweep_args(fx, "--levels=-Og", cflags="-Wall"))
+    rc, out = run(fx, *sweep_args(fx, cflags="-Wall"))
     check(rc == 0 and "NOTE --cflags carries no -mcpu" in out,
           "--cflags without -mcpu proceeds but says the core flags were not derived", out)
 
     rc, out = run(fx, "--sweep-opt", "--orig", str(fx["orig"]), "--recon-src", str(fx["src"]),
-                  "--cc", str(fx["cc"]), "--functions", "Fn_A,Fn_B", "--levels", "-Og",
+                  "--cc", str(fx["cc"]), "--functions", "Fn_A,Fn_B",
                   "--elf", str(fx["orig"]))
     for pat, why in [
         (r"DERIVED flag -mcpu=cortex-m33  <- CPU_name 'cortex-m33', CPU_arch 'ARM v8-M Mainline'",
@@ -289,12 +317,29 @@ def fake_cases():
 
     rc, out = run(fx, "--orig", str(fx["orig"]), "--recon", f"{fx['root']}/dup1.o", "--functions", "Fn_A")
     check(rc == 0 and "Fn_A" in out and "PASS" in out, "the unchanged single-object path still works", out)
+    (fx["root"] / "o1b.o").write_text("-O1")
+    rc, out = run(fx, "--orig", str(fx["orig"]), "--recon", f"{fx['root']}/o1b.o", "--functions", "Fn_B",
+                  "--allow-missing", "Fn_A")
+    check(rc == 0 and "PASS WITH WAIVERS (not a level proof)" in out and ("NO SWEEP" in out or "sweep on record" in out),
+          "a PASS with waivers is labelled and quotes the sweep on record (6th AES run: 37 waivers quoted as proof)", out)
 
-    rc, out = run(fx, *sweep_args(fx, "--levels=-Og", "--keep-detail", cflags="-mcpu=cortex-m33"))
+    # 4th AES run 2026-12-08: a plain comparison that FAILs says whether a sweep was run for this ORIG (records kept per --orig)
+    tmpd = {"TMPDIR": str(fx["root"] / "tmpdir")}
+    (fx["root"] / "tmpdir").mkdir(exist_ok=True)
+    (fx["root"] / "o1.o").write_text("-O1")            # the fake objdump shows the SHIFT listing for it: Fn_A differs
+    rc, out = run(fx, "--orig", str(fx["orig"]), "--recon", f"{fx['root']}/o1.o", "--functions", "Fn_A,Fn_B", env_extra=tmpd)
+    check(rc == 2 and "NO SWEEP for this ORIG yet" in out and "can NOT be explained as optimization" in out,
+          "a failing comparison with no sweep on record says the differences cannot be called optimization differences", out)
+    rc, out = run(fx, *sweep_args(fx), listings=fx["nomatch"], env_extra=tmpd)
+    rc, out = run(fx, "--orig", str(fx["orig"]), "--recon", f"{fx['root']}/o1.o", "--functions", "Fn_A,Fn_B", env_extra=tmpd)
+    check(rc == 2 and "sweep on record for this ORIG" in out and "LEVEL NOT DETERMINED: -Og or -O0" in out,
+          "after a sweep the failing comparison quotes the sweep's verdict", out)
+
+    rc, out = run(fx, *sweep_args(fx, "--keep-detail", cflags="-mcpu=cortex-m33"))
     check(rc == 0 and re.search(r"recon_verify: scope=2 function", out) is not None
           and re.search(r"^Fn_A +tmu=0v0 memops=3v3  OK", out, re.M) is not None,
           "--keep-detail prints each level's full comparison as well as the table", out)
-    rc2, out2 = run(fx, *sweep_args(fx, "--levels=-Og"))
+    rc2, out2 = run(fx, *sweep_args(fx))
     check(rc2 == 0 and "recon_verify: scope=" not in out2,
           "without --keep-detail only the table is printed", out2)
 
@@ -331,14 +376,16 @@ def real_cases():
                   "--sweep-opt", "--orig", str(AES / "app_raw.s"),
                   "--recon-src", str(AES / "recon/aes_ccm_common.c"), "--cc", cc,
                   "--cflags", cflags, "--elf", str(AES / "input/app.out"),
-                  "--levels=-Og,-O2", "--functions", fns, env_extra=env_extra)
+                  "--functions", fns, env_extra=env_extra)
     check(rc in (0, 2), "AES sweep returns a verdict (0 a level matched, 2 none did)", out[:400])
     check(out.count(" ok        ") >= 2 or re.search(r"^-Og +ok", out, re.M) is not None,
           "both real levels compiled (rows are not FAILED)", out[:600])
     check(re.search(r"round-trip CPU_arch: .*MATCH", out) is not None,
           "the flags round-trip: the compiled object carries the image's CPU_arch", out[:600])
-    check(re.search(r"(best level|closest is) -O[g12sOz]", out) is not None,
-          "a level is named with its reason", out[:600])
+    # the original is -Og: the verdict may name -Og or leave -Og among the undetermined levels, never name another level
+    named = re.search(r"LEVEL (-O[0-3gsz])[: ]", out)
+    check(named is None or named.group(1) == "-Og" or re.search(r"LEVEL NOT DETERMINED[^\n]*-Og", out) is not None,
+          "the verdict never names a level other than the original's -Og", out[-900:])
     check(re.search(r"^-O[gs]\s+ok\s+\d/\d", out, re.M) is not None, "each level's row counts its functions", out[:600])
 
 

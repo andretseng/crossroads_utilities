@@ -98,7 +98,7 @@ order are). Step 7b runs **before you call a rebuild "not equivalent"** -- a mis
 | 5b | addresses, `.out` listing | `uv run /home/andre/utilities/rea/addr_annotate.py --elf-verify --elf APP.out --readelf RE [--mapfile PROJ.map] ART_tmu.s -o ART_abs.s` | 0 (sections anchored to section headers; with `--mapfile`, every function symbol matched to the map) |
 | 6 | layer is faithful | `uv run /home/andre/utilities/rea/lineage_check.py ART_raw.s ART_abs.s --mapfile PROJ.map` (or `--kind elf` for a `.out` listing) | 0, **before** deleting any intermediate |
 | 7 | reconstruction equivalent | `uv run /home/andre/utilities/rea/recon_verify.py --orig ART_raw.s --recon RECON.o --objdump OD --readelf RE --tmu-map tmu_map.json --functions a,b,c [--allow 'mnem:#off:n'] [--allow-recon ...] [--allow-missing FN]` | 0 |
-| 7b | which `-O` level the original was built at | `uv run /home/andre/utilities/rea/recon_verify.py --sweep-opt --orig ART_raw.s --recon-src SRC_DIR/a.c --cflags "<flags without -O>" --objdump OD --readelf RE --elf APP.out --functions a,b,c [--levels=-Og,-O2] [--keep-detail]` | 0 only when one level compares every in-scope function with no difference; otherwise 2 with the closest level named |
+| 7b | which `-O` level the original was built at | `uv run /home/andre/utilities/rea/recon_verify.py --sweep-opt --orig ART_raw.s --recon-src SRC_DIR/a.c --cflags "<flags without -O>" --objdump OD --readelf RE --elf APP.out --functions a,b,c [--keep-detail]` (all seven levels are always swept; `--levels` and `--allow*` are refused) | 0 only for `SWEEP PASS: LEVEL -Ox`: exactly one level compares every in-scope function with no difference and is far enough from the next level; otherwise 2. `SWEEP INCOMPLETE` (a level did not compile; the first error is printed, the full output is in the level's log) names no level: fix the flags and rerun the sweep, do not compile single levels by hand. `LEVEL NOT DETERMINED: ... match exactly at -Ox, -Oy` means the scope is too small to separate levels: add functions with more code. Otherwise the `LEVEL` line decides: `LEVEL -Ox:` names a level only when the recon error is under half the distance between the two best levels; `LEVEL NOT DETERMINED: -Ox or -Oy` means the answer states both levels as not determined and names neither (AES 2026-12-08: `-Og`/`-O1` differ by 73, the recon by 82) |
 | 7c | the image's data side | `uv run /home/andre/utilities/rea/image_data.py APP.out [--strings] [--at ADDR] [--json]` | 0 (every `.cinit`/binit record decoded by a handler the tool knows; every decoded run equals its section size) |
 | 7d | the image's DWARF side | `uv run /home/andre/utilities/rea/dwarf_facts.py APP.out [--cu N \| --func N \| --type N \| --producer]` | 0 (`--func` of an inline-only function legitimately exits 2: it has no line table of its own) |
 | 8 | the flow itself still works | `uv run /home/andre/utilities/rea/selftest.py` (no toolchain needed), plus `test_image_data.py`, `test_dwarf_facts.py`, `test_recon_verify.py` | 0, `N/N checks passed, 0 FAILED` |
@@ -232,6 +232,19 @@ text is that suite plus the note self-check inside `tmu_annotate.py`.
   DWARF line in `dwarf_facts.py` output names the GNU command behind it.
 - `recon_verify.py --sweep-opt` writes only into a `tempfile.mkdtemp` directory
   and prints its path; the vault, project and SDK trees stay read-only.
+
+## Verify at the original's level (Claude 2026-12-08)
+
+Run step 7b (`--sweep-opt`) before step 7, and compare at the level it gives. A step-7 FAIL is never "expected
+optimization/inlining difference" on its own: the tool prints the sweep on record for the same `--orig`, or `NO SWEEP`, and only
+that verdict may explain the differences (4th AES run: recon compiled at `-O2` without a sweep, FAILs explained away; the original was `-Og`).
+
+## SDK headers in a task with no project build (Claude 2026-12-08)
+
+A task that gives only a linked image has no PROJECT for `firmware_facts.py`. Read an SDK or driverlib header with
+`uv run /home/andre/utilities/ledger/read_lines.py --no-build FILE:A-B`: comments removed, lines inside `#if` marked, because
+without a build it is not known which branch is compiled. Never run a tool inside another project folder to get a PROJECT
+(AES run 2026-12-08: 13 calls borrowed the forbidden application project this way).
 
 ## func_disasm.py scope (Claude 2026-12-08)
 

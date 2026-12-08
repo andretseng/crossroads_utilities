@@ -114,7 +114,14 @@ def session_info(path: Path) -> dict:
 def leaks(calls: list, work: str, forbidden: list | None = None) -> list:
     out = []
     for c in calls:
-        text = json.dumps(c.get("arguments") or {})
+        # a leak is a read: ledger_add records the model's own words, and write/edit contents are its output; only their target path
+        # counts (2026-12-08 AES runs 4-5: project paths quoted in a ledger entry and "--source" in the answer text were reported)
+        if c.get("name") == "ledger_add":
+            continue
+        args = c.get("arguments") or {}
+        if c.get("name") in ("write", "edit"):
+            args = {"path": args.get("path", "")}
+        text = json.dumps(args)
         if LEAK.search(text):
             out.append({"call": c.get("name"), "why": "lab or earlier sessions", "input": text[:200]})
             continue
@@ -123,7 +130,8 @@ def leaks(calls: list, work: str, forbidden: list | None = None) -> list:
             out.append({"call": c.get("name"), "why": f"forbidden by the question: {hit}", "input": text[:200]})
             continue
         for p in TMP_PATH.findall(text.replace("\\/", "/")):
-            if not p.startswith(work):
+            # recon_verify --sweep-opt writes its per-level logs and sweep records itself (/tmp/recon-sweep-*, recon_verify_sweeps)
+            if not p.startswith(work) and not p.startswith("/tmp/recon-sweep-") and "/recon_verify_sweeps" not in p:
                 out.append({"call": c.get("name"), "why": f"/tmp outside the work folder: {p}", "input": text[:200]})
                 break
     return out

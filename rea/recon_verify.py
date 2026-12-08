@@ -209,9 +209,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--cflags", default=None, metavar="FLAGS",
                     help='--sweep-opt: flags without the -O flag (e.g. "-Wall -mcpu=cortex-m33 -Iinc"); '
                          "without it the core flags are derived from --elf .ARM.attributes")
-    ap.add_argument("--levels", default="-O0,-Og,-O1,-O2,-O3,-Os,-Oz", metavar="L1,L2,...",
-                    help="--sweep-opt levels to try (default -O0,-Og,-O1,-O2,-O3,-Os,-Oz); the value begins "
-                         "with '-', so write --levels=-Og,-O2 (a space also works: the two tokens are joined)")
+    ap.add_argument("--levels", default=None, help=argparse.SUPPRESS)   # removed: refused with a reason in sweep()
     ap.add_argument("--cc", default=None, metavar="tiarmclang",
                     help="--sweep-opt compiler (default: FUNC_DISASM_TOOLS, then the CCS installs)")
     ap.add_argument("--elf", default=None, metavar="APP.out",
@@ -221,7 +219,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     # a value that begins with '-' ("-Og,-O2") is read as an option by argparse; join the two tokens
     av = list(sys.argv[1:]) if argv is None else list(argv)
     for i in range(len(av) - 1, -1, -1):
-        if av[i] in ("--levels", "--cflags") and i + 1 < len(av) and av[i + 1].startswith("-O"):
+        if av[i] == "--cflags" and i + 1 < len(av) and av[i + 1].startswith("-O"):
             av[i] = f"{av[i]}={av[i + 1]}"
             del av[i + 1]
     return ap.parse_args(av)
@@ -397,9 +395,16 @@ def compare(a: argparse.Namespace) -> tuple[int, dict]:
         for f in sorted(set(fails)):
             print(f"  FAIL: {f}", file=sys.stderr)
         print(f"recon_verify: FAIL ({len(set(fails))} problem(s))", file=sys.stderr)
+        if not getattr(a, "_in_sweep", False):
+            print(sweep_note(a.orig))
         summary["exit"] = 2
         return 2, summary
-    print(f"recon_verify: PASS ({n_ok} of {len(in_scope)} in-scope functions compared; TMU and "
+    waived = bool(allow or allow_r or waived_missing)
+    if not getattr(a, "_in_sweep", False):
+        # 6th AES run 2026-12-08: ~37 --allow/--allow-recon turned every difference into a bare PASS that was quoted as the
+        # level's proof. A PASS with exceptions is labelled, and the sweep on record (or NO SWEEP) is printed with it.
+        print(sweep_note(a.orig))
+    print(f"recon_verify: {'PASS WITH WAIVERS (not a level proof)' if waived else 'PASS'} ({n_ok} of {len(in_scope)} in-scope functions compared; TMU and "
           f"field-op multisets match; exceptions: {dict(allow) or 'none'} orig-side, "
           f"{dict(allow_r) or 'none'} recon-side; waived-missing: {sorted(waived_missing) or 'none'})",
           file=sys.stderr)
@@ -463,6 +468,85 @@ def derive_cflags(readelf: str, elf: str) -> tuple[list[str], list[str]]:
     return flags, notes
 
 
+# The sweep on record per original listing (4th AES run 2026-12-08: the model compiled its recon at -O2 without a sweep, got FAIL on
+# two functions and called the differences "expected -O2 inlining/unrolling"; the original was -Og). A plain comparison that fails
+# says whether a sweep was run for the same --orig, and what it found. Kept under the temp dir, never in the work or project tree.
+SWEEP_RECORDS = Path(tempfile.gettempdir()) / "recon_verify_sweeps"
+
+
+def _sweep_record_path(orig: str) -> Path:
+    import hashlib
+    return SWEEP_RECORDS / (hashlib.sha1(str(Path(orig).resolve()).encode()).hexdigest()[:16] + ".json")
+
+
+def save_sweep_record(orig: str, levels: list[str], result: str) -> None:
+    try:
+        SWEEP_RECORDS.mkdir(parents=True, exist_ok=True)
+        _sweep_record_path(orig).write_text(json.dumps({"orig": str(Path(orig).resolve()), "levels": levels, "result": result}))
+    except OSError:
+        pass
+
+
+def sweep_note(orig: str) -> str:
+    p = _sweep_record_path(orig)
+    if not p.is_file():
+        return ("recon_verify: NO SWEEP for this ORIG yet: the original's -O level is not known, so these differences can NOT be "
+                "explained as optimization, inlining or unrolling differences. Run --sweep-opt (lib-inspect step 7b) "
+                "first, then compare at the level it gives; until then report the failing functions as not matching")
+    r = json.loads(p.read_text())
+    return (f"recon_verify: sweep on record for this ORIG (levels {', '.join(r['levels'])}): {r['result']}. Explain the "
+            f"differences only at that result; a level the sweep did not name is not the original's level")
+
+
+def level_distance(a: argparse.Namespace, tmp: Path, x: dict, y: dict) -> int | None:
+    """Differences between the recon compiled at level x and at level y, with the same comparison as against the
+    original: how far apart the two levels are for this source. None when the comparison cannot be run."""
+    mattr = mattr_for(a.readelf, y["objs"][0], a.mattr, a.objdump, a.extra_mattr)
+    listing = tmp / f"listing_{y['level']}.s"
+    parts = []
+    for o in y["objs"]:
+        r = subprocess.run([a.objdump, "-d", "-l", "--symbolize-operands", f"--mattr={mattr}", o],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            return None
+        parts.append(r.stdout)
+    listing.write_text("\n".join(parts))
+    b = argparse.Namespace(**vars(a))
+    b.orig, b.recon = str(listing), ",".join(x["objs"])
+    b.sweep_opt, b.recon_src = False, None
+    b._in_sweep = True
+    with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+        try:
+            _, summ = compare(b)
+        except SystemExit:
+            return None
+    return summ["fieldop_diff"] + summ["tmu_diff"] + len(summ["only_in_orig"]) + len(summ["only_in_recon"])
+
+
+def level_verdict(a: argparse.Namespace, tmp: Path, best: dict, second: dict) -> None:
+    """Name a level only when the recon is closer to the original than the two best levels are to each other.
+    AES-CCM 2026-12-08: TI clang -Og and -O1 differ by a few percent of the code of aes_ccm_common.c; a recon whose
+    own error is larger than that ranked -O1 first although the original was built -Og (reference recompiled at
+    -Og: 0 differing lines). Rule: the error E of the best level must be under half the distance D between the two
+    best levels, otherwise the ranking can flip on recon error alone."""
+    e = best["diffs"] + best.get("tmu", 0) + len(best["only_orig"]) + len(best["only_recon"])
+    d = level_distance(a, tmp, best, second)
+    if d is None:
+        a._verdict = f"LEVEL NOT DETERMINED ({best['level']} or {second['level']}; distance not measured)"
+        print(f"recon_verify: LEVEL NOT DETERMINED: the distance between {best['level']} and {second['level']} could "
+              f"not be measured, so the ranking above does not name a level")
+    elif 2 * e < d:
+        a._verdict = f"LEVEL {best['level']} (recon error {e}, distance to {second['level']} {d})"
+        print(f"recon_verify: LEVEL {best['level']}: recon error {e} is under half the distance between "
+              f"{best['level']} and {second['level']} ({d}), so the ranking holds")
+    else:
+        a._verdict = f"LEVEL NOT DETERMINED: {best['level']} or {second['level']} (recon error {e}, distance {d})"
+        print(f"recon_verify: LEVEL NOT DETERMINED: {best['level']} or {second['level']}. The recon differs from the "
+              f"original by {e}, the two levels differ from each other by only {d} for this source, so recon error "
+              f"alone can decide the ranking. Report the level as '{best['level']} or {second['level']}, not determined "
+              f"from the image'; do not name one")
+
+
 def sweep(a: argparse.Namespace) -> int:
     """Compile --recon-src at each -O level and run compare() on every result; print one row per level."""
     if not a.recon_src or not a.orig:
@@ -476,13 +560,15 @@ def sweep(a: argparse.Namespace) -> int:
     for s in srcs:
         if not s.is_file():
             die(2, f"--recon-src: no such file: {s}")
-    levels = [l.strip() for l in a.levels.split(",") if l.strip()]
-    KNOWN = ("-O0", "-Og", "-O1", "-O2", "-O3", "-Os", "-Oz")
-    for l in levels:
-        if l not in KNOWN:
-            die(2, f"level {l!r} is not one of {', '.join(KNOWN)} (this tool only sweeps the levels it can name)")
-    if len(set(levels)) != len(levels):
-        die(2, f"--levels repeats a level: {levels}")
+    # AES runs 6 and 8 (2026-12-08): --levels let the model sweep only the levels it guessed (-Og, the original's level,
+    # left out both times) and the verdict named a level. Every sweep now tries all seven levels.
+    if a.levels is not None:
+        die(2, "--levels was removed: --sweep-opt always compiles and compares all seven levels -O0, -Og, -O1, -O2, -O3, "
+               "-Os, -Oz (a partial sweep cannot name the original's level)")
+    if a.allow or a.allow_recon or a.allow_missing:
+        die(2, "--allow, --allow-recon and --allow-missing are refused with --sweep-opt: a level is identified from the "
+               "unwaived comparison only")
+    levels = ["-O0", "-Og", "-O1", "-O2", "-O3", "-Os", "-Oz"]
     base = [f for f in str(a.cflags or "").split() if f]
     derived = []
     if base and "-mcpu" not in " ".join(base):
@@ -524,11 +610,14 @@ def sweep(a: argparse.Namespace) -> int:
             r = subprocess.run([cc, "-c", *base, lvl, "-o", str(o), str(s)],
                                capture_output=True, text=True)
             if r.returncode != 0:
-                err = f"compile {lvl} {s.name}: exit {r.returncode}: {(r.stderr or r.stdout).strip().splitlines()[-1][:150] if (r.stderr or r.stdout).strip() else 'no output'}"
+                # 8th AES run 2026-12-08: only '1 error generated.' was kept, and the model left the sweep to compile by hand
+                diag = (r.stderr or r.stdout).strip()
+                first = next((l for l in diag.splitlines() if "error" in l.lower()), diag.splitlines()[-1] if diag else "no output")
+                err = f"compile {lvl} {s.name}: exit {r.returncode}: {first[:300]}"
+                log.write_text(err + "\n\n" + diag + "\n")
                 break
             objs.append(str(o))
         if err:
-            log.write_text(err + "\n")
             rows.append({"level": lvl, "compile": "FAILED", "ok": None, "compared": None, "diffs": None,
                          "only_orig": [], "only_recon": [], "note": err})
             print(f"  {lvl}: {err} (full output: {log})", file=sys.stderr)
@@ -536,6 +625,7 @@ def sweep(a: argparse.Namespace) -> int:
         b = argparse.Namespace(**vars(a))
         b.recon = ",".join(objs)
         b.sweep_opt, b.recon_src = False, None
+        b._in_sweep = True
         buf_out, buf_err = io.StringIO(), io.StringIO()
         with redirect_stdout(buf_out), redirect_stderr(buf_err):
             try:
@@ -550,7 +640,7 @@ def sweep(a: argparse.Namespace) -> int:
         for line in buf_err.getvalue().splitlines():
             if "FAIL:" in line:
                 note += line.strip() + "; "
-        rows.append({"level": lvl, "compile": "ok", "ok": summ["ok"], "compared": summ["compared"],
+        rows.append({"level": lvl, "compile": "ok", "objs": objs, "ok": summ["ok"], "compared": summ["compared"],
                      "diffs": summ["fieldop_diff"], "tmu": summ["tmu_diff"],
                      "only_orig": summ["only_in_orig"], "only_recon": summ["only_in_recon"],
                      "exit": summ["exit"], "note": note[:300]})
@@ -563,29 +653,46 @@ def sweep(a: argparse.Namespace) -> int:
               + (f"{r['diffs']:>13} {r['tmu']:>9}  {len(r['only_orig']):>12}  {len(r['only_recon']):>13}  "
                  if r["diffs"] is not None else f"{'-':>14} {'-':>9} {'-':>12} {'-':>13}  ")
               + f"{tmp}/level_{r['level']}.log")
+    failed = [r["level"] for r in rows if r["compile"] == "FAILED"]
+    if failed:
+        # a level that did not compile was not compared: no level can be named (8th AES run 2026-12-08)
+        save_sweep_record(a.orig, levels, f"SWEEP INCOMPLETE: {', '.join(failed)} did not compile; no level named")
+        print(f"recon_verify: SWEEP INCOMPLETE: {', '.join(failed)} did not compile (first error above; full compiler output "
+              f"in each level's log). No level is named. Fix --cflags or the source and rerun --sweep-opt; do not compile "
+              f"single levels by hand to name a level", file=sys.stderr)
+        return 2
     good = [r for r in rows if r["compared"] and r["exit"] == 0 and r["ok"] == r["compared"]
             and not r["only_orig"] and not r["only_recon"]]
-    if good:
-        best = good[0]
-        tie = [r["level"] for r in good]
-        print(f"recon_verify: best level {best['level']} ({best['ok']} of {best['compared']} in-scope functions "
-              f"match; field-op differences 0)"
-              + (f"; ties: {', '.join(tie)} -- the first in --levels order is named, the tie itself is the finding" if len(tie) > 1 else ""))
-        print("recon_verify: SWEEP PASS (a level reproduces the original's multisets exactly); "
-              "other levels differ, so quote the level with the result", file=sys.stderr)
-        return 0
-    # no clean level: name the closest one by (fewest differences, fewest one-side functions)
+    if len(good) > 1:
+        # 8th AES run 2026-12-08: three tiny functions matched at every level from -Og to -Oz and the PASS named -O2
+        tie = ", ".join(r["level"] for r in good)
+        save_sweep_record(a.orig, levels, f"LEVEL NOT DETERMINED: exact match at {tie}")
+        print(f"recon_verify: LEVEL NOT DETERMINED: the in-scope functions match exactly at {tie}, so this scope cannot "
+              f"tell these levels apart. Report the level as not determined; add functions with more code to --functions "
+              f"and rerun", file=sys.stderr)
+        return 2
     done = [r for r in rows if r["compared"] is not None]
-    if done:
-        best = sorted(done, key=lambda r: (r["diffs"] + r.get("tmu", 0), len(r["only_orig"]) + len(r["only_recon"]),
-                                           -r["ok"]))[0]
-        print(f"recon_verify: no level matches exactly; closest is {best['level']} "
+    if not done:
+        print("recon_verify: no level compiled -- nothing to compare")
+        print("recon_verify: SWEEP FAIL", file=sys.stderr)
+        return 2
+    ranked = sorted(done, key=lambda r: (r["diffs"] + r.get("tmu", 0), len(r["only_orig"]) + len(r["only_recon"]), -r["ok"]))
+    best = ranked[0]
+    if good:
+        print(f"recon_verify: exact match at {best['level']} only ({best['ok']} of {best['compared']} in-scope functions; "
+              f"field-op differences 0)")
+    else:
+        print(f"recon_verify: no level matches exactly; fewest differences at {best['level']} "
               f"({best['ok']}/{best['compared']} OK, {best['diffs']} field-op difference(s), "
               f"{len(best['only_orig'])} only-in-ORIG, {len(best['only_recon'])} only-in-RECON)")
-    else:
-        print("recon_verify: no level compiled -- nothing to compare")
-    print("recon_verify: SWEEP FAIL (no level reproduces the original's multisets; the per-level logs hold "
-          "each comparison)", file=sys.stderr)
+    level_verdict(a, tmp, best, ranked[1])
+    verdict = getattr(a, "_verdict", "LEVEL NOT DETERMINED")
+    save_sweep_record(a.orig, levels, ("SWEEP PASS, " if good else "") + verdict)
+    if good and verdict.startswith("LEVEL -"):
+        print(f"recon_verify: SWEEP PASS: {verdict}", file=sys.stderr)
+        return 0
+    print("recon_verify: SWEEP FAIL (no level is named: see the LEVEL line; the per-level logs hold each comparison)",
+          file=sys.stderr)
     return 2
 
 

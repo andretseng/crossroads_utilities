@@ -91,6 +91,18 @@ class LoopRun(unittest.TestCase):
             lr.datetime = __import__("datetime").datetime
 
 class TestForbidden(unittest.TestCase):
+    def test_model_output_is_not_a_leak(self):
+        # 2026-12-08 AES runs 4-5: a project path quoted in a ledger entry and "--source" in the answer were reported as reads
+        F = ["drone/crypto_aes_ccm", "--source"]
+        calls = [{"name": "ledger_add", "arguments": {"kind": "confirmed", "text": "comp_dir /home/andre/workspace_ccstheia/drone/crypto_aes_ccm_x"}},
+                 {"name": "write", "arguments": {"path": "/tmp/loop_x/answer.md", "content": "not built with --source"}},
+                 {"name": "bash", "arguments": {"command": "cat /tmp/recon-sweep-ab12/level_-Og.log"}}]
+        self.assertEqual(lr.leaks(calls, "/tmp/loop_x", F), [])
+        bad = [{"name": "read", "arguments": {"path": "/home/andre/workspace_ccstheia/drone/crypto_aes_ccm_x/main.c"}},
+               {"name": "write", "arguments": {"path": "/tmp/other/x.c", "content": ""}},
+               {"name": "bash", "arguments": {"command": "objdump --source app.out"}}]
+        self.assertEqual(len(lr.leaks(bad, "/tmp/loop_x", F)), 3)   # real reads, a write outside the work folder, a forbidden flag
+
     def test_question_forbidden_path_is_a_leak(self):
         calls = [{"name": "bash", "arguments": {"command": "cat /home/andre/ws/crypto_aes_ccm_x/main.c"}}]
         self.assertEqual(lr.leaks(calls, "/tmp/loop_x"), [])

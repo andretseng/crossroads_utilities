@@ -301,5 +301,43 @@ class ReadLinesCoverage(unittest.TestCase):
         self.assertIn("range outside the file (2 lines)", out)
 
 
+    def run_c(self, text, cite_range, *flags):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "x.h"; p.write_text(text)
+            r = subprocess.run([sys.executable, str(READ), *flags, f"{p}:{cite_range}"], capture_output=True, text=True)
+            return r.returncode, r.stdout
+
+    def test_c_without_no_build_is_refused_and_names_both_ways(self):
+        rc, out = self.run_c("int a;\n", "1-1")
+        self.assertEqual(rc, 2)
+        self.assertIn("firmware_facts.py PROJECT --build B", out)
+        self.assertIn("read_lines.py --no-build", out)
+
+    def test_no_build_removes_comments_and_marks_conditional_lines(self):
+        # PA27 lesson: an inactive #ifdef branch read as plain text was taken as compiled; every conditional line is marked
+        src = ("#ifndef X_H\n#define X_H\n"
+               "#define A 1 /* gain */\n"
+               "#ifdef IO_PIN_PA27\n"
+               "#define PIN 27 // old board\n"
+               "#else\n"
+               "#define PIN 5\n"
+               "#endif\n"
+               "const char *s = \"// not a comment\";\n"
+               "/* block\n"
+               "   comment */ int b;\n")
+        rc, out = self.run_c(src + "#endif\n", "3-11", "--no-build")
+        self.assertEqual(rc, 0)
+        self.assertIn("NO BUILD", out)
+        self.assertIn("x.h:3: #define A 1\n", out)
+        self.assertNotIn("gain", out); self.assertNotIn("old board", out); self.assertNotIn("block", out)
+        self.assertIn("x.h:5: [#ifdef IO_PIN_PA27] #define PIN 27", out)
+        self.assertIn("x.h:7: [#else of #ifdef IO_PIN_PA27] #define PIN 5", out)
+        self.assertIn("x.h:8: #endif", out)                     # the closing directive is at the outer level
+        self.assertNotIn("X_H]", out)                           # an include guard is not marked as a branch
+        self.assertIn('x.h:9: const char *s = "// not a comment";', out)
+        self.assertRegex(out, r"x.h:11: +int b;")
+
+
 if __name__ == "__main__":
     unittest.main()

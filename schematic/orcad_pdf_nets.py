@@ -122,6 +122,8 @@ def collect(page):
                 if t:
                     x0, y0, x1, y1 = s["bbox"]
                     spans.append({"t": t, "c": s["color"], "box": (x0, y0, x1, y1), "cx": (x0 + x1) / 2, "cy": (y0 + y1) / 2})
+    # a pin drawn twice is one pin (2026-12-08 E63 U4 RDR: two copies claimed one number, so both lost it)
+    red = list({(round(a.x, 2), round(a.y, 2), round(b.x, 2), round(b.y, 2)): (a, b) for a, b in red}.values())
     # a DNI part draws its pins gray: a gray line with an end on a wire end or red end is a pin
     conn = {key(pt) for a, b in wire + red for pt in (a, b)}
     keep = []
@@ -131,6 +133,29 @@ def collect(page):
         else:
             keep.append((sg, gray[i]))
     return wire, red, [s for s, _ in keep], [g for _, g in keep], dots, spans
+
+
+EARTH = "GND(symbol)"   # net name given by the earth glyph, not by printed text; to_netlist reports it as ground_by_shape
+
+
+def is_earth(pt, dx, dy, sym) -> bool:
+    """True when the symbol lines beyond a conductor end form the earth glyph: >= 4 bars across the approach line, centred on it,
+    within 14 pt beyond the end, each shorter than the one before, the first >= 8 pt (E63: 11, 7.7, 4.3, 1.1 pt, 1.6 pt apart)."""
+    L = (dx * dx + dy * dy) ** 0.5
+    if L == 0:
+        return False
+    ux, uy = dx / L, dy / L
+    bars = []
+    for a, b in sym:
+        if abs((b.x - a.x) * ux + (b.y - a.y) * uy) > 0.01:     # a bar lies across the approach direction
+            continue
+        mx, my = (a.x + b.x) / 2 - pt.x, (a.y + b.y) / 2 - pt.y
+        ahead, side = mx * ux + my * uy, abs(-mx * uy + my * ux)
+        if -0.5 <= ahead <= 14 and side < 0.5:
+            bars.append((ahead, a.distance_to(b)))
+    bars.sort()
+    lens = [ln for _, ln in bars]
+    return len(lens) >= 4 and lens[0] >= 8 and all(x > y + 1 for x, y in zip(lens, lens[1:]))
 
 
 def page_nets(page) -> dict:
@@ -163,7 +188,10 @@ def page_nets(page) -> dict:
             if (abs(a.x - b.x) > 0.01 and abs(a.y - b.y) > 0.01) or any(on_segment(tip, c, d, 0.6) for c, d in body):
                 break
             if abs(a.y - b.y) < 0.01:
-                cand = [(a.y - s["box"][3], s) for s in nums if -0.5 <= a.y - s["box"][3] <= 5 and min(a.x, b.x) - 1 <= s["cx"] <= max(a.x, b.x) + 1]
+                # the text box must overlap the pin, its centre may lie beyond it (2026-12-08 E63 U4: 5.5 pt pins print "14" centred
+                # 1.1 pt outside the pin's end; GHA/EN/FLT lost their driver pins)
+                cand = [(a.y - s["box"][3], s) for s in nums if -0.5 <= a.y - s["box"][3] <= 5
+                        and s["box"][0] <= max(a.x, b.x) and s["box"][2] >= min(a.x, b.x)]
             elif abs(a.x - b.x) < 0.01:
                 # rotated two-digit numbers are taller than a short pin: the text box must overlap the pin, its centre may lie beyond it
                 # (2026-12-05 E63 U4: "16" beside SRC1 centred 1.1 pt below the pin's end)
@@ -362,14 +390,18 @@ def page_nets(page) -> dict:
         if abs(dy) < 0.01 and abs(dx) > 0:                     # horizontal approach: text on the same line, beyond the end
             cand = [(abs(s["cx"] - pt.x), s) for s in texts if abs(s["cy"] - pt.y) < 3 and (s["cx"] - pt.x) * dx > 0 and abs(s["cx"] - pt.x) < 80]
         elif abs(dx) < 0.01 and abs(dy) > 0:                   # vertical approach: text centred on the end, beyond it
-            cand = [(abs(s["cy"] - pt.y), s) for s in texts if abs(s["cx"] - pt.x) < 12 and (s["cy"] - pt.y) * dy > 0 and abs(s["cy"] - pt.y) < 25]
+            # within 12 pt (2026-12-08, measured: E63 + PROC190A names sit 0-9 pt beyond the end; every hit at 18-25 pt was another
+            # symbol's name or a part value, e.g. E63 p.1 earth glyphs took "PVDD" 18 pt below and shorted PVDD to ground)
+            cand = [(abs(s["cy"] - pt.y), s) for s in texts if abs(s["cx"] - pt.x) < 12 and (s["cy"] - pt.y) * dy > 0 and abs(s["cy"] - pt.y) < 12]
         else:
             cand = []
         cand.sort(key=lambda c: c[0])
         if cand and (len(cand) == 1 or cand[1][0] - cand[0][0] > 2 or cand[1][1]["t"] == cand[0][1]["t"]):
             names[uf.find(node)].add(cand[0][1]["t"]); sym_names.add(cand[0][1]["t"]); used.add(id(cand[0][1]))
+        elif is_earth(pt, dx, dy, sym):                         # 2026-12-08 E63: ground symbols print no name; the earth glyph is the name
+            names[uf.find(node)].add(EARTH); sym_names.add(EARTH)
         else:
-            unnamed.add(node)                                  # touches a symbol whose name is not printed (E63 ground symbols)
+            unnamed.add(node)                                  # touches a symbol whose name is not printed
     # net labels: red text just above a horizontal wire, nearest wire, unambiguous
     for s in spans:
         if s["c"] != 0xFF0000 or XREF.match(s["t"]) or id(s) in used:   # an off-page name is not also a label of the wire below it
@@ -512,6 +544,13 @@ def to_netlist(pdf: str, doc, pages, skipped_pages: list[int] | None = None) -> 
                 f"Net {canonical} touches a power or off-page symbol without a printed name.",
                 {"file": resolved_pdf, "pages": list(n["pages"]), "net": canonical},
                 severity="warning",
+            ))
+        if EARTH in n["names"]:
+            diagnostics.append(_diagnostic(
+                "ground_by_shape",
+                f"Net {canonical} is named by unnamed earth-glyph ground symbols (shape, not printed text); all such symbols join into one net.",
+                {"file": resolved_pdf, "pages": list(n["pages"]), "net": canonical},
+                severity="info",
             ))
         if n.get("name_conflict", False):
             diagnostics.append(_diagnostic(
