@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """firmware_facts.py PROJECT [--build B] CITE [CITE ...] [--json]   (P1, spec_firmware_facts.md)
 
 The facts of the cited source lines for one build, from the build's own compiler, in one view:
@@ -332,6 +336,13 @@ def cite_facts(project, facts, family, compiler, flags, text):
             else:
                 out["note"] = "no source of this build includes this header (per the build's .d files); preprocessed alone with the build's flags"
             out["lines"] = lines_of(project, build, rel, a, b, src, str(inc[0]) if inc else None)
+            # 2026-12-07 run §48: a foc.h range inside a static inline function printed no function name; the model
+            # invented `FOC_runCurrentPI`. Name the enclosing header functions from the including source's AST.
+            if inc and family in ("clang", "gnu"):
+                for name, first, last in ast_functions(compiler, flags, project / build, inc[0], defined_in=path):
+                    if not (last < a or first > b):
+                        out["functions"].append({"name": name, "first_line": first, "last_line": last,   # name and range only: no if/?: facts for headers
+                                                 "ifs": [], "conditionals": [], "assignments": [], "increments": []})
         elif ext in C_EXT:
             out["kind"] = "c"
             if path not in compiled_sources(project, facts):

@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """register_index.py build PDF [--out DIR] | query --doc NAME (--address 0x50000000 | --register EPWM_TBCTL) [--field F]
 
 A register index made from a TI register document by a program, never by a model (user 2026-11-24: register facts

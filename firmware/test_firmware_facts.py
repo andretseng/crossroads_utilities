@@ -30,6 +30,26 @@ def cite_of(data, cite):
     return next(c for c in data["cites"] if c["cite"] == cite)
 
 
+DRONE = Path("/home/andre/workspace_ccstheia/drone/escape32_drv8300_lp-am13e230x")
+
+
+@unittest.skipUnless((DRONE / "Debug/makefile").is_file(), "drone escape32_drv8300 missing")
+class HeaderFunction(unittest.TestCase):
+    def test_header_range_names_enclosing_inline_function(self):
+        # 2026-12-07 run 48: foc.h:380-434 starts inside FOC_runCurrentControllers() (foc.h:369) and printed no function
+        # name, so the model invented FOC_runCurrentPI. A header range must name the functions it overlaps, and a
+        # macro-only header range must name none.
+        cite = "solutions/motor_control/common_files/app_lib/include/foc.h:380-434"
+        proc, data = facts(DRONE, "Debug", cite)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        names = [f["name"] for f in cite_of(data, cite)["functions"]]
+        self.assertEqual(names, ["FOC_runCurrentControllers", "FOC_runPWMGeneration"])
+        cite2 = "solutions/motor_control/common_files/hal/gate_driver_interface/drv8300drge/drv8300drge_interface.h:150-160"
+        proc, data = facts(DRONE, "Debug", cite2)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(cite_of(data, cite2)["functions"], [])
+
+
 @unittest.skipUnless((BOOT / "Release_TIMER/makefile").is_file(), "escape32_boot missing")
 class Clang(unittest.TestCase):
     def test_constant_fold_on_reset_command(self):

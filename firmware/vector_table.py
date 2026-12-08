@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """vector_table.py PROJECT --build B [--section NAME] [--json] : the interrupt vector table of the LINKED image: where it is, and which handler sits in each slot (2026-11-25).
 
 Why: "which ISR runs for this interrupt", "is the table where VTOR points" were answered from comments or from `.cmd` text. The linker output has the answer:

@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """overwrite_trace.py PROJECT --build B PROP_REGEX [--json] : every place the code of this build sets a configuration property, so an
 init value and a later runtime overwrite are seen side by side (2026-11-30).
 
@@ -14,7 +18,8 @@ Each setter shows its function, file:line and value text; an init row also names
 Different evaluated values for matching setters are flagged OVERWRITE?: the tool cannot know which two setters reach the same register, so
 read the list with the driver call that applies the struct (call_chain.py / when_runs.py give the order) and decide; it never states a winner.
 Platform-neutral: no vendor API name is built in. Choose PROP_REGEX from the names in the register document or the driver API.
-  - assign through a pointer member `*h->triggerSource = EXPR` (listed as `*triggerSource`).
+  - assign through a pointer member `*h->triggerSource = EXPR` (listed as `*triggerSource`); the row also names the member's initializers,
+    the register each one points at (`&(...)->REG`), and the initialized value of a `h->field` right-hand side (after `||`).
 
 Coverage is bounded and printed first: `status: ok | partial | no-match`, files scanned of files expected, skipped files, and sources of the
 build that are not .c. Exit code 0 ok, 3 no match, 4 partial (rows are still printed). It is an inventory of matching writes only.
@@ -261,6 +266,41 @@ def _emit_compare_context(project: Path, build: str, argv_rec: list[str], uniq: 
 CACHE = Path.home() / ".cache" / "utilities" / "overwrite_trace"
 
 
+def pointer_target(project: Path, build: str, r: dict, every: list[dict]) -> str | None:
+    """For `assign *member = EXPR`: the initializers of that pointer member in this build, the register each one points at
+    (`&(...)->REG`), and, when EXPR is `x->field`, the initializers of that field with their compiler-evaluated values.
+    2026-12-07 runs 46 and 51: the write `*pwmDownCountTriggerSource = handle->gateDriverDelay` and the init
+    `.pwmDownCountTriggerSource = &(...)->CMPCS` were printed apart; Qwen4 did not join them and wrote "no runtime write to CMPC"."""
+    if r["kind"] != "assign" or not r["name"].startswith("*"):
+        return None
+    member = r["name"][1:]
+    seen, targets = set(), []
+    for x in every:
+        k = (x["file"], x["line"], x.get("container"))
+        if x["kind"] == "init" and x["name"] == member and k not in seen:
+            seen.add(k)
+            reg = re.search(r"^\s*&.*->\s*(\w+)\s*$", x["text"])
+            targets.append(f"{x.get('container') or '?'} {Path(x['file']).name}:{x['line']} = {x['text']}"
+                           + (f" -> register {reg.group(1)}" if reg else " (not a `&...->REG` address: target not resolved)"))
+    if not targets:
+        return f"pointer member {member}: no initializer found in this build; which register it reaches is not established"
+    out = (f"stores through pointer member {member}; its initializers in this build ({len(targets)}): " + "; ".join(targets)
+           + ". This write reaches that register when the handle passed is the initialized object.")
+    rhs = r["text"].split(" ", 1)[1].strip() if " " in r["text"] else ""
+    fld = re.fullmatch(r"\w+\s*(?:->|\.)\s*(\w+)", rhs)
+    if fld:
+        vals, seen = [], set()
+        for x in every:
+            k = (x["file"], x["line"], x.get("container"))
+            if x["kind"] == "init" and x["name"] == fld.group(1) and k not in seen:
+                seen.add(k)
+                v = _eval(project, build, x["file"], x["line"], x["text"])
+                vals.append(f"{x.get('container') or '?'} {Path(x['file']).name}:{x['line']} = {x['text']}" + (f" => {v}" if v is not None else ""))
+        out += (f" Value {rhs}: initializers of {fld.group(1)}: " + "; ".join(vals) + "." if vals
+                else f" Value {rhs}: no initializer of {fld.group(1)} found in this build.")
+    return out
+
+
 def tu_writers(project: Path, build: str, builddir: Path, src: Path, rel: str) -> list:
     """Every setter row of this translation unit (writers_in with a pattern that matches every name), from the cache when none of
     its files changed (key: symbol_uses.deps_key). The caller filters by its pattern; every row's name was matched by the same test."""
@@ -326,7 +366,7 @@ def main(argv=None) -> int:
     not_c = sorted(s.name for s in built if s.suffix != ".c")
     if not sources:
         print("overwrite_trace: no .c sources found for this build (it was never built?)", file=sys.stderr); return 2
-    rows, scanned, skipped = [], 0, []
+    rows, scanned, skipped, every = [], 0, [], []
     for src in sources:
         try:
             rel = src.relative_to(project).as_posix()
@@ -337,6 +377,7 @@ def main(argv=None) -> int:
         except Exception as e:
             skipped.append(f"{src.name}: {str(e)[:120]}"); continue
         scanned += 1
+        every.extend(found)
         rx = re.compile(a.prop_regex, re.I)
         rows.extend(r for r in found if rx.search(r["name"][1:] if r["kind"] == "assign" and r["name"].startswith("*") else r["name"]))
     uniq, keys = [], set()
@@ -355,6 +396,9 @@ def main(argv=None) -> int:
                                        text=f"{r['kind']} setter of {r['name']} in {_core(r)} at {where}: {r['text']}" + (f" (value {r['value']})" if r["value"] is not None else ""),
                                        name=f"{r['function']}()" if r["function"] else "", build=a.build, tool_path=me,
                                        extra={"container": r["container"], "container_type": r.get("container_type")} if r.get("container") else None)
+    if not a.no_eval:
+        for r in uniq:
+            r["through"] = pointer_target(project, a.build, r, every)
     differs = flag_values(uniq)
     hw_ctx = _emit_compare_context(project, a.build, argv_rec, uniq, ledger, me) if not a.no_eval else []
     status = status_of(uniq, scanned, len(sources))
@@ -371,7 +415,8 @@ def main(argv=None) -> int:
         print(f"not scanned (not .c): {', '.join(not_c[:8])}{' ...' if len(not_c) > 8 else ''}")
     for r in uniq:
         v = f"  => {r['value']}" if r["value"] is not None else ""
-        print(f"{('[' + r['fact'] + '] ') if r['fact'] else ''}{r['kind']:6} {r['name']}  {_core(r)}  {Path(r['file']).name}:{r['line']}:  {r['text']}{v}")
+        print(f"{('[' + r['fact'] + '] ') if r['fact'] else ''}{r['kind']:6} {r['name']}  {_core(r)}  {Path(r['file']).name}:{r['line']}:  {r['text']}{v}"
+              + (f"  || {r['through']}" if r.get("through") else ""))
     import sys as _sys
     from pathlib import Path as _P
     _sys.path.insert(0, str(_P(__file__).resolve().parent.parent / "foc"))

@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["openpyxl>=3.1,<4", "olefile>=0.46,<1"]
+# ///
 """Export Altium or OrCAD schematic connectivity to canonical JSON in Python."""
 from __future__ import annotations
 

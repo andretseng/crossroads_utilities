@@ -1,0 +1,174 @@
+{
+ "meta": {
+  "generated_by": "tmu_trm.py",
+  "doc": "SPRUJF2A AM13E230x TRM (verify doc id on the PDF cover yourself)",
+  "pdf": "/home/andre/llm-wiki/RAW/sprujf2a.pdf",
+  "table": "Table 5-1 M33 CDE TMU Instructions",
+  "table_pages": [
+   365,
+   366
+  ],
+  "warnings": [],
+  "missing_instructions": []
+ },
+ "instructions": [
+  {
+   "instruction": "SINPUF32",
+   "page": 365,
+   "cycles_m33": 5,
+   "inputs": "1 : Sm",
+   "outputs": "1: Sd",
+   "equivalent": "sin(Sm * 2pi rad)",
+   "description": "1 : Sm",
+   "raw_lines": [
+    " SINPUF32         Returns the SINE of input value       1 : Sm                1: Sd             sin(Sm * 2pi rad)              5",
+    "                                                                                                Sm = -1.0 to 1.0"
+   ]
+  },
+  {
+   "instruction": "COSPUF32",
+   "page": 365,
+   "cycles_m33": 5,
+   "inputs": "1 : Sm",
+   "outputs": "1 : Sd",
+   "equivalent": "cos(Sm * 2pi rad)",
+   "description": "1 : Sm",
+   "raw_lines": [
+    " COSPUF32         Returns the COSINE of input value     1 : Sm                1 : Sd            cos(Sm * 2pi rad)              5",
+    "                                                                                                Sm = -1.0 to 1.0"
+   ]
+  },
+  {
+   "instruction": "ATANPUF32",
+   "page": 365,
+   "cycles_m33": 5,
+   "inputs": "1 : Sm",
+   "outputs": "1: Sd",
+   "equivalent": "arctan(Sm) rad/2pi",
+   "description": "1 : Sm",
+   "raw_lines": [
+    " ATANPUF32        Returns the ARCTAN of input value     1 : Sm                1: Sd             arctan(Sm) rad/2pi             5",
+    "                                                                                                Sm = -1.0 to 1.0",
+    "                                                                                                Sd = -0.125 to 0.125"
+   ]
+  },
+  {
+   "instruction": "DIVF32",
+   "page": 365,
+   "cycles_m33": 6,
+   "inputs": "2 : Sn = X, Sm = Y",
+   "outputs": "1: Sd = (X / Y)",
+   "equivalent": null,
+   "description": "2 : Sn = X, Sm = Y",
+   "raw_lines": [
+    " DIVF32           Returns the DIV value of two input    2 : Sn = X, Sm = Y    1: Sd = (X / Y)   Sn / Sm                        6",
+    "                  values"
+   ]
+  },
+  {
+   "instruction": "QUADF32",
+   "page": 365,
+   "cycles_m33": 1,
+   "inputs": "2 : Sn = X, Sm = Y",
+   "outputs": "1 : Sd",
+   "equivalent": "Quadrant(X,Y)",
+   "description": "2 : Sn = X, Sm = Y",
+   "raw_lines": [
+    " QUADF32          Returns the quadrant value of the     2 : Sn = X, Sm = Y    1 : Sd            Quadrant(X,Y)                  1",
+    "                  (X,Y) input values",
+    "                                      Table 5-1. M33 CDE TMU Instructions (continued)",
+    " Instruction         Description                           # of Inputs           # of Outputs           Equivalent Operation        # of M33",
+    "                                                                                                                                    Cycles"
+   ]
+  },
+  {
+   "instruction": "SQRTF32",
+   "page": 366,
+   "cycles_m33": 6,
+   "inputs": "1 : Sm",
+   "outputs": "1 : Sd",
+   "equivalent": "sqrt(Sm)",
+   "description": "1 : Sm",
+   "raw_lines": [
+    " SQRTF32             Returns the Square Root of input      1 : Sm                1 : Sd                 sqrt(Sm)                    6",
+    "                     value"
+   ]
+  },
+  {
+   "instruction": "IEXP2F32",
+   "page": 366,
+   "cycles_m33": 5,
+   "inputs": "1 : Sm",
+   "outputs": "1 : Sd",
+   "equivalent": null,
+   "description": "1 : Sm",
+   "raw_lines": [
+    " IEXP2F32            Returns the Inverse Exponent of       1 : Sm                1 : Sd                 1 / (2Sm)                   5",
+    "                     input value.",
+    "                                     Note",
+    "                           There is loss",
+    "                           of accuracy with",
+    "                           increased values of the",
+    "                           exponent. Refer to the",
+    "                           software example test",
+    "                           cases in the SDK for",
+    "                           more details."
+   ]
+  },
+  {
+   "instruction": "LOG2F32",
+   "page": 366,
+   "cycles_m33": 6,
+   "inputs": "1 : Sm",
+   "outputs": "1 : Sd",
+   "equivalent": "Log2(Sm)",
+   "description": "1 : Sm",
+   "raw_lines": [
+    " LOG2F32             Returns the Base-2 Logarithm of       1 : Sm                1 : Sd                 Log2(Sm)                    6",
+    "                     input value"
+   ]
+  },
+  {
+   "instruction": "ISQRTF32",
+   "page": 366,
+   "cycles_m33": 6,
+   "inputs": "1 : Sm",
+   "outputs": "1 : Sd",
+   "equivalent": null,
+   "description": "1 : Sm",
+   "raw_lines": [
+    " ISQRTF32            Returns the Inverse Square Root of    1 : Sm                1 : Sd                 1 / sqrt(Sm)                6",
+    "                     input value"
+   ]
+  },
+  {
+   "instruction": "RSCTFLG",
+   "page": 366,
+   "cycles_m33": 1,
+   "inputs": null,
+   "outputs": null,
+   "equivalent": "value (Rn[0] - LUF,",
+   "description": "1 : Rd",
+   "raw_lines": [
+    " RSCTFLG             Read/Set/Clear the LUF and/or LVF 2:                        1 : Rd              Operation                1",
+    "                     flags that are maintained inside the Rn : 2-bit write       2-bit read value    \u2022 LUF = (LUF & ~Rm[0]) |",
+    "                     TMU CDE                              value (Rn[0] - LUF,    (Rd[0] - LUF, Rd[1]    (Rn[0] & Rm[0])",
+    "                                                          Rn[1]-LVF)             - LVF)              \u2022 LVF = (LVF & ~RM[1]) |",
+    "                                      Note                Rm : 2-bit mask                               (Rn[1] & Rm[1])",
+    "                            For a flag read               (Rm[0] - LUF,                              \u2022 Rd[0] = LUF",
+    "                            only instruction, keep        Rm[1] - LVF)                               \u2022 Rd[1] = LVF",
+    "                            Rm[1:0]=00",
+    "                                                                                                        Examples",
+    "                                     Note                                                               \u2022   Read both flags",
+    "                           The default value of the                                                     \u2022   Set both flags",
+    "                           LUV and LVF flags at                                                         \u2022   Clear both flags",
+    "                           reset are 0.                                                                 \u2022   Set LUF only",
+    "                                                                                                                                                                    Chapter 6",
+    "                                                                                                                                     TinyEngine\u2122 NPU",
+    "This chapter describes the features and operation of the TinyEngine\u2122 NPU, used to improve the efficiency of",
+    "machine learning inferencing.",
+    "  6.1 Introduction...............................................................................................................................................................368"
+   ]
+  }
+ ]
+}

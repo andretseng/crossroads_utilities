@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """frame_table.py PROJECT --build B FILE FUNCTION [--var N] [--values 0..11] : for a loop that a counter drives (software UART, bit-banged I2C/SPI, one-wire,
 any step sequence): what each value of the counter actually does in one pass. One entry per run of values that behave the same:
   how many values, which ifs on the counter are true or false, the calls / register writes / returns reached, and what the counter becomes.

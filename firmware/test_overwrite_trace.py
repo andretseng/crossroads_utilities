@@ -1,4 +1,4 @@
-import json, subprocess, sys, tempfile, unittest
+import json, re, subprocess, sys, tempfile, unittest
 from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -176,15 +176,34 @@ class Real(unittest.TestCase):
         d = json.loads(p.stdout)
         self.assertTrue(any(r["name"] == "*pwmDownCountTriggerSource" and r["function"] == "HAL_SetupThreeShuntPWMConfig" for r in d["setters"]), d["setters"])
 
+    def test_pointer_member_store_names_its_register_and_value(self):
+        # 2026-12-07 runs 46 and 51: the store and the pointer's `&...->CMPCS` initializer were printed apart and the model
+        # wrote "no runtime write to CMPC". The store row must carry the register and the evaluated right-hand value.
+        p = subprocess.run([sys.executable, str(HERE / "overwrite_trace.py"), str(P), "--build", "Debug", "DownCountTriggerSource$", "--json"],
+                           capture_output=True, text=True, timeout=1500)
+        d = json.loads(p.stdout)
+        row = next(r for r in d["setters"] if r["name"] == "*pwmDownCountTriggerSource" and r["function"] == "HAL_SetupThreeShuntPWMConfig")
+        self.assertIn("-> register CMPCS", row["through"])
+        self.assertIn("system_config.c:98", row["through"])
+        self.assertRegex(row["through"], r"gateDriverDelay: .*system_config\.c:102 = .* => 50(\.0)?\b")
 
     def test_adc_trigger_rows_name_their_struct_type(self):
         p = subprocess.run([sys.executable, str(HERE / "overwrite_trace.py"), str(P), "--build", "Debug", "^trigger$", "--json", "--no-eval"],
                            capture_output=True, text=True, timeout=1500)
         d = json.loads(p.stdout)
-        adc = {r["line"]: r["container_type"] for r in d["setters"] if Path(r["file"]).name == "ti_sdk_dl_config.c" and "ADC" in (r["container_type"] or "")}
-        self.assertEqual(adc.get(277), "DL_ADC_IntNConfig")
-        for line in (268, 305, 353):
-            self.assertEqual(adc.get(line), "DL_ADC_SeqNConfig", adc)
+        rows = [r for r in d["setters"] if Path(r["file"]).name == "ti_sdk_dl_config.c" and "ADC" in (r["container_type"] or "")]
+        # The generated file moves when SysConfig regenerates it (2026-12-04: 277 -> 294), so no fixed line numbers: the
+        # struct each row belongs to is read from the file itself (last `static const DL_x name = {` above the row).
+        gen = Path(rows[0]["file"]).read_text().splitlines() if rows else []
+        def owner(line):
+            for text in reversed(gen[:line]):
+                m = re.match(r"\s*static const (DL_\w+) \w+ = \{", text)
+                if m:
+                    return m.group(1)
+        self.assertEqual({r["line"]: r["container_type"] for r in rows}, {r["line"]: owner(r["line"]) for r in rows})
+        kinds = [r["container_type"] for r in rows]
+        self.assertGreaterEqual(kinds.count("DL_ADC_IntNConfig"), 1, kinds)
+        self.assertGreaterEqual(kinds.count("DL_ADC_SeqNConfig"), 3, kinds)
 
 
 if __name__ == "__main__":

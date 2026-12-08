@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """Trace integer state values through AST-selected C guards using the build compiler."""
 from __future__ import annotations
 import argparse, json, re, subprocess, sys

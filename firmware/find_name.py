@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """find_name.py PROJECT NAME [NAME ...] [--also DIR ...]: where a name appears in the project's C/C++ files (a locator, not evidence).
 Prints `file:line  code` with comments removed (a comment is never evidence), and no fact id: the lines may sit in a branch this build does not compile.
 Open the places with firmware_facts.py PROJECT --build B file:line to get compiled facts. Replaces `grep -n NAME file.c` (v2r24: grep showed

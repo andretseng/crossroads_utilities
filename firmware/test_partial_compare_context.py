@@ -20,6 +20,20 @@ def run_facts(fw_dir: Path, project: Path, cite: str) -> subprocess.CompletedPro
 
 
 @unittest.skipUnless((PROJ / "Debug/makefile").is_file(), "project Debug build missing")
+def without_runtime_writes(text):
+    """The output without the RUNTIME WRITES (MCPWM) block (its header line and the indented lines under it)."""
+    out, skip = [], False
+    for line in text.splitlines():
+        if line.startswith("RUNTIME WRITES"):
+            skip = True
+            continue
+        if skip and line.startswith("  "):
+            continue
+        skip = False
+        out.append(line)
+    return "\n".join(out)
+
+
 class PartialRangeCompareContextTest(unittest.TestCase):
     def test_a_range_ending_inside_a_call_still_gets_the_context(self):
         # Line 330 ends mid-call before `);` on line 331, and lines 332-341 hold the sibling compare writes.
@@ -46,8 +60,12 @@ class PartialRangeCompareContextTest(unittest.TestCase):
         after_write = run_facts(HERE, PROJ, f"{HAL}:310-330")
         self.assertEqual(after_write.returncode, 0, after_write.stderr)
         self.assertIn("HAL_writePWMData()", after_write.stdout)
-        self.assertNotIn("HAL_runSingleShuntCompensation", after_write.stdout)
-        self.assertNotIn("HAL_forcePWMLow", after_write.stdout)
+        # The RUNTIME WRITES (MCPWM) list (2026-12-03) names every function of the build that calls DL_MCPWM_set*, HAL_forcePWMLow()
+        # among them, on purpose; what must not appear is the neighbour's code, so that list is left out of this check.
+        context = without_runtime_writes(after_write.stdout)
+        self.assertNotIn("HAL_runSingleShuntCompensation", context)
+        self.assertNotIn("HAL_forcePWMLow", context)
+        self.assertIn("HAL_forcePWMLow()", after_write.stdout.split("RUNTIME WRITES (MCPWM)")[-1])
 
         # Requesting only inside HAL_runSingleShuntCompensation() (300-307) must not pull in HAL_writePWMData() (310-343).
         after_ss = run_facts(HERE, PROJ, f"{HAL}:300-307")

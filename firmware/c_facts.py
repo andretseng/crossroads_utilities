@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """c_facts.py -- control-flow and value facts from the compiler's AST (T5 part 2).
 
 A model can read a function by eye, but it keeps getting the *facts* wrong: which `if` an `else`

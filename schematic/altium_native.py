@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["openpyxl>=3.1,<4", "olefile>=0.46,<1"]
+# ///
 """Native-Python schematic netlist extraction prototype.
 
 Reads Altium .PrjPcb/.SchDoc documents directly. The parser deliberately emits

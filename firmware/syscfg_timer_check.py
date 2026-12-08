@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """syscfg_timer_check.py PROJECT --build B --source FILE --function FN --instance TIMx --clock HZ [--json] : wrapper of periph/timer_gptimer/syscfg_check.py (moved 2026-12-03; same arguments, same output).
 Standard library only."""
 from __future__ import annotations

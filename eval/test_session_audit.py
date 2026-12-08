@@ -31,6 +31,18 @@ class SessionAudit(unittest.TestCase):
         c = self.run_audit([("bash", {"command": "python3 x.py"}, "real = 72.5842")], "OV trips at 72.58 V.")
         self.assertEqual(c["numbers"]["missing"], [])
 
+    def test_number_inside_a_printed_value_string_counts(self):
+        # 2026-12-05 task 12: "2512 case" came from the printed value 0.0003_1%_2512 but was flagged as model arithmetic
+        c = self.run_audit([("bash", {"command": "schematic_parts.py E63.pdf R13"}, "R13  p.1  value: 0.0003_1%_2512")],
+                           "R13 is a 2512-size shunt, 2512 case, and 0.0004 is not printed.")
+        self.assertEqual([m.split(":")[0] for m in c["numbers"]["missing"]], ["0.0004"])
+
+    def test_placeholder_name_is_not_an_identifier(self):
+        c = self.run_audit([("bash", {"command": "orcad_pdf_nets.py E63.pdf --page 3"}, "IS_RC_A | p.3 | R57.?")],
+                           "`IS_RC_x` carries each phase; `IS_RC_A` is phase A; `madeUp_net` is not printed.")
+        self.assertEqual(c["identifiers"]["should"], 2)
+        self.assertIn("madeUp_net", c["identifiers"]["missing"][0])
+
     def test_identifier_never_read_is_missing(self):
         c = self.run_audit([("bash", {"command": "find_name.py . VdcBus_V"}, "hal.h:106 VdcBus_V = value * voltage_sf")],
                            "`VdcBus_V` uses `voltage_sf` and `madeUp_field`.")

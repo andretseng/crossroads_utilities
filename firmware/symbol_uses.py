@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """symbol_uses.py PROJECT --build B SYMBOL [SYMBOL ...] [--json] : every place the code of this build uses a symbol (linker symbol, global variable, function, enumerator), found by the compiler (2026-11-25).
 
 Boot memory map v2r1: "where does the code use `_rom_end`, `__StackTop`, `__data_load__` and for what" was answered by text search, or not at all. The compiler's AST of every source file of the

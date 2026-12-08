@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """session_audit.py [SESSION.jsonl | --latest [SESSION_DIR]] [--answer FILE] [--skills DIR] [--json] : did the model use the tools it
 should have, in one Pi session? No model; every count is read from the session log (2026-12-04, user request: "confidence level shows
 used / should use x 100% and what is missing").
@@ -121,7 +125,8 @@ def tool_numbers(calls, scripts: bool = False) -> set:
     for c in calls:
         if c["name"] == "write" or adhoc(c) != scripts or reads_own(c, own):
             continue
-        for m in NUM.finditer(c["result"]):
+        # also the numbers inside printed value strings: "0.0003_1%_2512" carries the case size 2512 (2026-12-05 task 12)
+        for m in NUM.finditer(c["result"] + "\n" + c["result"].replace("_", " ")):
             f = as_float(m.group(1))
             if f is not None:
                 vals.add(f)
@@ -203,7 +208,8 @@ def audit(calls, answer: str, skills_dir: Path) -> dict:
         return f"{n}: in no tool output (model arithmetic or memory): compute it with c_eval.py / value_origin.py"
     checks["numbers"] = {"should": len(set(nums)), "used": len(set(nums)) - len(miss), "missing": [why(n) for n in miss]}
 
-    ids = sorted({i for i in IDENT.findall(answer) if ("_" in i or re.search(r"[a-z][A-Z]", i) or "->" in i or "." in i) and not re.fullmatch(r"[\w.-]+\.(?:c|h|py|md|pdf|syscfg)", i)})
+    ids = sorted({i for i in IDENT.findall(answer) if ("_" in i or re.search(r"[a-z][A-Z]", i) or "->" in i or "." in i) and not re.fullmatch(r"[\w.-]+\.(?:c|h|py|md|pdf|syscfg)", i)
+                  and not re.search(r"_[xXn]$", i)})                # IS_RC_x: a placeholder for A/B/C (2026-12-05 task 12), not a name
     miss = [i for i in ids if not all(part in reads for part in re.split(r"->|\.", i))]
     checks["identifiers"] = {"should": len(ids), "used": len(ids) - len(miss),
                              "missing": [f"`{i}`: in no tool output: locate it with find_name.py / symbol_uses.py before citing" for i in miss]}

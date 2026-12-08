@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """bit_order.py PROJECT --build B FILE FUNCTION VAR [--json] : is a serial byte sent / received LSB first or MSB first? Decided from the code (2026-11-25).
 
 v2r27: the model wrote "MSB first" for a receiver that does `b >>= 1; if (p) b |= 0x80;` (the first bit in is shifted down seven times: it ends in bit 0 = LSB first).

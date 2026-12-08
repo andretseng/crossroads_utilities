@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """vault_note.py EN.md --title T --tags a,b [--source S] [--root DIR ...] [--name FILE] [--dry-run] : turn an English
 Application Report into a vault-format Traditional Chinese (Taiwan) note under /tmp/pi_notes/ (2026-12-04).
 

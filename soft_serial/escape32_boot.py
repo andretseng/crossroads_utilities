@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """escape32_boot.py PROJECT --build B [--source FILE] [--json] : the software UART of an ESCape32 bootloader (recvbuf / sendbuf polled on a GPTIMER), computed (2026-12-03).
 
 Firmware adapter of soft_serial/ (design: vault utilities/soft_serial 工具設計). ESCape32 boot names are here: recvbuf(), sendbuf(), initio(), the receive counter `n`, the byte `b`,

@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """syscfg_check.py PROJECT --build B --source FILE --function FN --instance TIMx --clock HZ [--json] : ask SysConfig whether it computes the same timer setup as the compiler does (2026-11-25).
 
 Moved from firmware/syscfg_timer_check.py (2026-12-03; the old command stays as a wrapper). The SysConfig Timer module path and the timerClkDiv text come from gptimer.SDK_PROFILE of the project's SDK

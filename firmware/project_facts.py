@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """project_facts.py PROJECT_DIR [--build NAME] [--root DIR ...] [--json]
 
 The facts of a CCS project, per build, read from the project's own files (no model):

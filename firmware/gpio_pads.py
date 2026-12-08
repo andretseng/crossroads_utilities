@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """gpio_pads.py PROJECT --build B [--source FILE] [--json] : the pads this build's code names or muxes: pad, pin mux, function and timer channel (MSPM0 and AM13E).
 
 Why (softuart and DShot runs 2026-11-25/26, user 2026-11-26): firmware sets a pin in C, not in SysConfig (`#define IOTIM_GPIO_PIN DL_GPIO_PIN_28`). Facts then held GPIOA and the mask

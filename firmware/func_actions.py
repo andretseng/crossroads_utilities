@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """func_actions.py PROJECT --build B FILE FUNCTION [FUNCTION ...] : what each function DOES, in order: every call, register write and return with
 the place it sits in (before / in / after the loop, and under which conditions), the macros as THIS BUILD expands them. Each line is a ledger fact.
 Use it for any statement about order or about which timer / pin an action touches: "stops X, then ..., after the loop stops Y"

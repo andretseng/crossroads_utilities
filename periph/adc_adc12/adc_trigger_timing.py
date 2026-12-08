@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """When each AM13E230x ADC sequence samples, relative to the MCPWM period that triggers it: trigger source, SOCs and channels in order,
 sample window as the driver programs it, the MCPWM event (zero / period / counter = CMPx up or down) and its time in the PWM period,
 then every runtime write in the build that can move these settings (overwrite_trace), because the generated init is not the last word.
@@ -137,6 +141,13 @@ def main(argv=None) -> int:
     keep = [l for l in r.stdout.splitlines() if re.match(r"(\[\w+\] )?(assign|call|init)\s", l) and "ti_sdk_dl_config.c" not in l]
     for l in keep:
         print("    " + l)
+        # 2026-12-07 runs 46/51: the runtime CMPCS write was listed but read as "no runtime write to CMPC". Name the register's role here.
+        w = re.search(r"\s(\S+:\d+):\s.*-> register CMPCS\b", l)
+        if w and re.search(r"_CMPC\b", rows):
+            print(f"      ^ {w.group(1)} writes register CMPCS. CMPCS is the 'Counter compare C shadow register' (hw_mcpwm.h); "
+                  "DL_MCPWM_setCounterCompareShadowValue(..., DL_MCPWM_COUNTER_COMPARE_C, ...) in dl_mcpwm.h writes mcpwm->CMPCS, so it sets compare C, "
+                  "the C of the SOC event TBCTR_U_CMPC / TBCTR_D_CMPC. When this write runs after the "
+                  "generated init, it replaces the generated compareCValue, and the sample time uses this row's value.")
     if not keep:
         print(f"    none found (overwrite_trace exit {r.returncode})")
     return 0

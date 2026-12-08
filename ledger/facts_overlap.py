@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """facts_overlap.py LEDGER_A LEDGER_B : how much two runs' facts agree (user 2026-11-24: with good tools "the model only affects the
 answer": the facts should be almost the same whatever the model). Facts are compared by (tool, kind, subject, file name, first line,
 value) - never by id or order. Prints the sizes, the overlap by tool, and the facts only one side has. Exit 0. Standard library only."""

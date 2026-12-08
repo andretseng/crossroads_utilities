@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """line_error.py -- what an error in some operands does to ONE source line, computed by the build's compiler.
 
 Idc_A runs 11-32 (2026-12-02/03): models kept writing "a residual in the measured currents is the dropped 0.5*sum(i) term" although

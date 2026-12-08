@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """formula_view.py : the equations behind the claims of $LEDGER_DIR, written by the program from the build, for the answer to carry as they are.
 For every function that holds a line a claim rests on: what that line writes, locals replaced by their expressions. Also show functions that
 read or write values those lines use, with unverified pointers to peripheral configuration and chip notes. Standard library only."""

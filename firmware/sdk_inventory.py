@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """sdk_inventory.py [--root DIR ...] [--match TEXT] [--json]
 
 What is installed on this machine, read from the files (no model):

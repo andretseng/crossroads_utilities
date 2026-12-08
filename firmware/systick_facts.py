@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """systick_facts.py PROJECT --build B [--clock-hz HZ] [--json] : the Arm Cortex-M SysTick timeout of a build, from the code (2026-11-25).
 
 v2r19/v2r26: models read DL_SYSTICK_init(16000000) as a frequency (1.0 s) when it is a number of ticks, and no tool said which clock SysTick counts.

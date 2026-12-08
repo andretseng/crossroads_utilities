@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """syscfg_graph.py PROJECT --build B <command> [names...] [--dot FILE] [--json] : the signal routing of a SysConfig project, read from SysConfig's own connection graph (2026-11-25).
 
 SysConfig writes `internalConnections.dot` for every project: each module (pin mux, ADC, CMPSS, X-BAR, MCPWM, eCAP, ...) adds its connections to one graph when its settings are valid

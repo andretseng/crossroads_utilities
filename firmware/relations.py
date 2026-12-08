@@ -527,7 +527,7 @@ def block(project, build, path, first, last):
                 out.append((sens[0], f"LINE ERROR not computed ({str(e)[:160]})"))
             print_ops = " ".join(f"{o}=<value>" for o in ops)
             out.append((sens[0], f"CHECK a formula of your own for what an error or offset in these operands does to this result before writing it: "
-                                 f"python3 {Path(__file__).resolve().parent / 'line_error.py'} {project} --build {build} "
+                                 f"uv run {Path(__file__).resolve().parent / 'line_error.py'} {project} --build {build} "
                                  f"{rel}:{sens[0]} --at {print_ops} --error <operand>=<error> ... --claim '<your formula for the change, in these operand names>'"))
         out += probe_lines(fn, text, name, line_at(fn, line_of) or first)
         import apparent_power_check as magnitude_fact

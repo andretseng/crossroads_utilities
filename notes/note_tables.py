@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """note_tables.py — Markdown table from a tool's --json output (D11, item 8).
 
 KIND struct_layout -> | member | offset | bit | size note |, header row `| Member | Offset (<unit>) | Bits |`;

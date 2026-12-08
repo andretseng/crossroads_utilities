@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """note_recheck.py — re-run cite + quote checks on every note in a vault (D11, item 8).
 
 Runs the cite and quote checks of `note_check` on every `.md` under VAULT; prints one line per note

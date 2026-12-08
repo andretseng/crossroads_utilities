@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """tisci_clock_selects.py DIR [DIR ...] [--source NAME ...] : which clock parents the software of a TI Sitara / AM27x project selects through TISCI, and each one's root reference.
 
 Why (AM275x v2r3 2026-11-26): the model saw `txHclkExpected = 24576000` and concluded the demo uses the 24.576 MHz oscillator; the generated code selects the McASP AUXCLK parent from MAIN PLL4.

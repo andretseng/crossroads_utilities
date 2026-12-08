@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """syscfg_query.py PROJECT --build B [--whatif 'ASSIGN' ...] <command> ... : ask SysConfig itself for the values it computes, for any module of any MCU it supports (2026-11-25).
 
 A .syscfg file is a JavaScript program that SysConfig runs; the project's instances are objects whose properties include the computed, read-only ones (a PWM's frequency, a timer's clock, a UART's

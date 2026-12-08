@@ -1,0 +1,7 @@
+{
+ "_why": "Which register index belongs to which chip, and the PDF it is built from (2026-12-07: an index lives in REGISTER_INDEX_DIR, ~/.local/share/register_index by default, and is missing on a new machine; doc_lookup.py builds a missing one from this list). PDFs are looked up in TRM_PDF_DIR (default ~/llm-wiki/RAW). pdf_sha256 is the document the existing index was built from.",
+ "sources": [
+  {"doc": "SPRUJF2A", "chip": "am13e230x", "pdf": "sprujf2a.pdf", "pdf_sha256": "193eec828f0c297096e267a35f41d4bea864ee5ef636e716955137ef713ea4d3"},
+  {"doc": "SPRUJ94B", "chip": "am261x", "pdf": "spruj94b.pdf", "pdf_sha256": "caf0adfd0615f5706d64afe3197c0c97cb4e961a2a804742336d6256cf317f40"}
+ ]
+}

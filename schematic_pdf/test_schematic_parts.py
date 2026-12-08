@@ -27,6 +27,23 @@ class PartValues(unittest.TestCase):
     def test_value_to_the_right(self):
         self.assertIn("R3  p.1  value: 4.02K_1%_4", run("R3").stdout)
 
+    def test_zero_ohm_link_value(self):
+        # 2026-12-05 task 12: R74 printed "*Short_0201" under it; the tool said "none printed", the model read it from a crop
+        out = run("R74", "R75").stdout
+        self.assertIn("R74  p.1  value: *Short_0201", out)
+        self.assertIn("R75  p.1  value: *Short_0201", out)
+        self.assertIn("R13  p.1  value: 0.0003_1%_2512", run("R13").stdout)   # R74's value is as far from R13 as R13's own
+
+    def test_test_point_takes_no_neighbour_value(self):
+        # 2026-12-05: TP28 (a test point) was given 22_1%_4, the value of the resistor printed below the TP column
+        self.assertIn("TP28  p.3  value: none printed under it", run("TP28").stdout)
+
+    def test_ic_value_is_not_a_net_label(self):
+        # 2026-12-05: U7's value was read as the red net label REF1V65; its part number is printed 33 pt under the designator
+        out = run("U7", "U11").stdout
+        self.assertIn("U7  p.1  value: INA181A2IDCKR", out)
+        self.assertIn("U11  p.2  value: TLV74333PDQNR", out)
+
     def test_unknown_designator_is_said(self):
         r = run("R999")
         self.assertIn("R999  not found", r.stdout)

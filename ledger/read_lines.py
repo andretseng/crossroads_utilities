@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """read_lines.py FILE:A-B [FILE:A-B ...] : show exact text lines and write each as a ledger fact (spec_ledger.md §9 Q1).
 
 For any text file no other tool covers (Python, shell, linker scripts, makefiles, JSON, vault notes as text).

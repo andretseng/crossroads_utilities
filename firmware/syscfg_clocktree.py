@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """syscfg_clocktree.py DEVICE consumers SOURCE | inputs [TEXT] : the clock tree of a device as SysConfig holds it (deviceData/<DEVICE>/clocktree.json); no project or build needed.
 
 Why (AM275x customer question 2026-11-26: "can we remove the 32.768 kHz and 24.576 MHz crystals?"): what a clock source can feed, and which mux setting each consumer needs, is data SysConfig has.

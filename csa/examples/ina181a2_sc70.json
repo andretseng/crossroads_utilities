@@ -1,0 +1,75 @@
+{
+ "part": "INA181A2",
+ "doc": "~/llm-wiki/RAW/ina181.pdf",
+ "topology": "single_stage",
+ "pins": {
+  "page": 4,
+  "columns": [
+   "SOT-23",
+   "SC70"
+  ],
+  "package": "SC70",
+  "map": {
+   "REF": "1",
+   "GND": "2",
+   "VS": "3",
+   "IN+": "4",
+   "IN-": "5",
+   "OUT": "6"
+  }
+ },
+ "params": {
+  "gain": {
+   "printed": "50",
+   "unit": "V/V",
+   "page": 8,
+   "row": "A2 devices",
+   "which": "typ"
+  },
+  "vsp_drop": {
+   "printed": "0.03",
+   "unit": "V",
+   "page": 8,
+   "row": "Swing to VS",
+   "which": "max, VS - x"
+  },
+  "vsn": {
+   "printed": "0.005",
+   "unit": "V",
+   "page": 8,
+   "row": "Swing to GND",
+   "which": "max, GND + x",
+   "near": 1
+  },
+  "bw": {
+   "printed": "210",
+   "unit": "kHz",
+   "page": 8,
+   "row": "A2 devices, CLOAD",
+   "which": "typ"
+  },
+  "vos": {
+   "printed": "500",
+   "unit": "\u03bcV",
+   "page": 8,
+   "row": "Offset voltage",
+   "which": "max, VSENSE = 0 mV (V_IN+ = 12 V)",
+   "near": 1
+  },
+  "gain_error": {
+   "printed": "1%",
+   "unit": "%",
+   "page": 8,
+   "row": "Gain error",
+   "which": "max"
+  },
+  "r_int": {
+   "printed": "10",
+   "unit": "k\u03a9",
+   "page": 26,
+   "row": "INAx181A2",
+   "which": "Table 8-1"
+  }
+ },
+ "input_filter_formula": "ina181_eq5"
+}

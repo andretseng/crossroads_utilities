@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """c_eval.py -- the build's own compiler evaluates C constant expressions (T5 part 1).
 
 A model can hand-evaluate simple arithmetic, but it cannot see what a *particular* build computes

@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """config_calls.py -- list every register write and driver-API call that a program makes while it
 writes configuration (D4b static part, for Pi, 2026-11-19).
 

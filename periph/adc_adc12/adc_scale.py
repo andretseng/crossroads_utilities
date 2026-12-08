@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """ADC count -> engineering unit, for a C function that converts an AM13E230x ADC result: `y = (raw - offset) * sf` or `y = raw * sf`,
 where raw comes from DL_ADC_readResult (directly or through an inline wrapper). For each conversion it prints the scale factor as this
 build computes it (every write and struct initializer of the scale member, followed to literal values), where the offset is written (a

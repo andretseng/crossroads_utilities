@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """i2c_bitbang_c2000.py PROJECT --build B FILE [--json] : the waveform of a delay-driven bit-banged I2C master on C2000 (driverlib GPIO_writePin /
 GPIO_readPin / DEVICE_DELAY_US), and its comparison with the I2C timing limits (soft_serial/spec.py check_i2c) (2026-12-04).
 

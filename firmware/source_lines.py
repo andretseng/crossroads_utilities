@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """Display, parse, resolve, verify, and fill source-line citations.
 
 The citation grammar consolidates the exploring/crafting callers named by

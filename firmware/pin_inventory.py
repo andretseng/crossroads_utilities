@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """pin_inventory.py <project-dir> [--check <note.md|page.html>]
 
 The pins a SysConfig project uses, made by the program, not by the model:

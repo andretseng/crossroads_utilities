@@ -1,3 +1,7 @@
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["openpyxl>=3.1,<4", "olefile>=0.46,<1"]
+# ///
 """Direct Python reader for OrCAD Capture .DSN connectivity (no EDA runtime)."""
 from __future__ import annotations
 

@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """tool_gaps.py [SESSION.jsonl ...] [--last N] [--dir SESSION_DIR] [--json] : where the model spends its calls and time doing by hand what
 a tool could do, across one or more Pi sessions (2026-12-04, user request: "a tool to inspect what tool we are missing").
 

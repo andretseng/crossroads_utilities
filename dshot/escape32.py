@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """escape32.py PROJECT --build B [--source FILE] [--clock-expr EXPR] [--json] [--runtime-writes] : the DShot timing, threshold, CRC and reply numbers of an ESCape32-style firmware, computed (2026-11-25).
 
 Moved from firmware/escape32_dshot_fact.py (2026-12-03; that command stays as a wrapper with the same arguments and the same lines). ESCape32 firmware names (dshotarr1, dshotarr2, y, z, gcr[],

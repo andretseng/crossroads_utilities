@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """timer_events.py PROJECT --build B --source FILE --function FN --instance TIMG4 [--clock EXPR] [--json]
 
 What a TI GPTIMER does in one counter period, computed by a program from what the code writes (2026-11-24: models

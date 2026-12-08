@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """asm_view.py -- which assembly lines this build assembles, where, and as what (D8).
 
 A model can reason about assembly, but it cannot see what a *particular* build actually assembles:

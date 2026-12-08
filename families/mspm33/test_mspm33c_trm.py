@@ -7,10 +7,24 @@ import sys
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import trm_index_fixture  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 INDEX = ROOT / "notes/register_index.py"
-IDX = Path("/tmp/utilities_codex/idx6/m33c")
+IDX = None  # built by setUpModule from the TRM PDF (trm_index_fixture)
 HEADER = Path.home() / "ti/mspm33_sdk_1_04_00_00/source/ti/devices/msp/m33/mspm33c321x.h"
+_TMP = None
+
+
+def setUpModule():
+    global IDX, _TMP
+    _TMP, root = trm_index_fixture.build("slau962a.pdf", {"m33c": HEADER})
+    IDX = root / "m33c"
+
+
+def tearDownModule():
+    _TMP.cleanup()
 
 
 def records():

@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """tw_wording.py — Taiwan wording check (D11, item 8).
 
 `TW_WORDS` (same order as translate_answer.py) and `convert(text) -> str` (fenced code blocks and

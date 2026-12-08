@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """struct_layout.py — measured struct layout (front end, D10).
 
 A model never works out offsets, padding, sizeof or bit-field positions; the project's own

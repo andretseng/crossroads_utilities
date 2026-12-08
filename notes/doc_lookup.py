@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """doc_lookup.py PROJECT --build B [--source FILE] IDENT [IDENT ...] : what the documents say about a register or field.
 
 --source is the C file whose macros name the identifier; default: the build's SysConfig-generated .c file. A register name alone
@@ -15,12 +19,14 @@ Never infers: a line is returned as written. Output `[F12] <source>: file:line: 
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -165,13 +171,50 @@ def header_description(macro: str, incs: list[str]) -> tuple[str, int, str] | No
     return None
 
 
+SOURCES = HERE / "register_index_sources.json"
+PDF_DIR = Path(os.environ.get("TRM_PDF_DIR", Path.home() / "llm-wiki/RAW"))
+
+
+def chip_key(chip: str) -> str:
+    return re.sub(r"(ex|x)$", "", chip)
+
+
+def ensure_indexes(hint: str, d: Path) -> None:
+    """Build every register index of register_index_sources.json whose chip matches the build and that is missing in d, from its
+    PDF (2026-12-07: on a machine without ~/.local/share/register_index, doc_lookup found no index and printed 'register index:
+    none' for every register). One stderr line per document says what was done; a missing PDF is said, never skipped silently."""
+    if not SOURCES.is_file():
+        return
+    for src in json.loads(SOURCES.read_text())["sources"]:
+        key = chip_key(src["chip"])
+        if len(key) < 4 or key not in hint.lower() or (d / f"{src['doc'].lower()}.meta.json").is_file():
+            continue
+        pdf = PDF_DIR / src["pdf"]
+        if not pdf.is_file():
+            print(f"register index {src['doc']} ({src['chip']}) is missing and its PDF is not at {pdf}: register facts from this "
+                  f"document are not available (put the PDF there or set TRM_PDF_DIR)", file=sys.stderr)
+            continue
+        same = hashlib.sha256(pdf.read_bytes()).hexdigest() == src["pdf_sha256"]
+        t0 = time.time()
+        r = subprocess.run([sys.executable, str(HERE / "register_index.py"), "build", str(pdf), "--out", str(d)],
+                           capture_output=True, text=True, timeout=1800)
+        if r.returncode:
+            print(f"register index {src['doc']} is missing and building it from {pdf} failed (exit {r.returncode}): "
+                  f"{(r.stderr or r.stdout).strip()[-300:]}", file=sys.stderr)
+            continue
+        print(f"register index {src['doc']} was missing: built from {pdf} in {time.time() - t0:.0f} s"
+              + ("" if same else " (this PDF differs from the one recorded in register_index_sources.json: check its revision)"),
+              file=sys.stderr)
+
+
 def index_docs(hint: str) -> list[tuple[str, dict, list[dict]]]:
     """(doc, meta, registers) of every built register index whose chip matches the build (am261x <- .../am261x/...)."""
     out = []
     d = RI.DEFAULT_DIR
+    ensure_indexes(hint, d)
     for meta_p in sorted(d.glob("*.meta.json")) if d.is_dir() else []:
         meta = json.loads(meta_p.read_text())
-        key = re.sub(r"(ex|x)$", "", meta.get("chip", ""))
+        key = chip_key(meta.get("chip", ""))
         if len(key) >= 4 and key in hint.lower():
             out.append((meta["doc"], meta, RI.load(meta_p.name[: -len(".meta.json")], d)))
     return out

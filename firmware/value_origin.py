@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """value_origin.py PROJECT --build B NAME [NAME ...] [--depth N] [--json] : where the value of a struct field, global or local comes from,
 followed backwards through every assignment and initializer of the build, one tree per owner (2026-12-04).
 

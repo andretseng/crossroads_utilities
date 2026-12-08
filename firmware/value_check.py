@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """value_check.py ANSWER [LOG_DIR] [--json] -- where each number of an answer came from (P9). No model.
 
 The model never counts this itself (2026-11-24: Pi reported file counts as value counts). Every number in

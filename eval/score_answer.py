@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """score_answer.py -- deterministic evidence scorer for firmware code-analysis answers.
 
 Checks an answer markdown file against a session's evidence (ledger facts.jsonl and/or Pi session .jsonl)

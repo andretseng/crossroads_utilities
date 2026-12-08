@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """pin_facts.py PROJECT : the pins a SysConfig project uses, as ledger facts (one fact per pin, with its package pin number, the
 SysConfig line that assigns it, every other SysConfig line that sets the same pad, signal names, peripheral instance and channel, the reserved debug pins,
 and with --build B the hardware route SysConfig draws from the pad (X-BAR, comparator, trip zone ...), read from <B>/syscfg/internalConnections.dot).
@@ -111,7 +115,7 @@ def main(argv=None) -> int:
     if temp: temp.cleanup()
     if "no .syscfg" in r.stderr + r.stdout:
         print(f"pin_facts: {project.name} has no .syscfg, so there is no SysConfig pin list. The pads the code sets up: "
-              f"python3 {Path(__file__).resolve().parent}/gpio_pads.py {project} --build B", file=sys.stderr)
+              f"uv run {Path(__file__).resolve().parent}/gpio_pads.py {project} --build B", file=sys.stderr)
         return 3
     if r.returncode not in (0, 1) or not r.stdout.startswith("PIN INVENTORY"):
         print(f"pin_facts: pin_inventory failed: {(r.stderr or r.stdout)[:300]}", file=sys.stderr)

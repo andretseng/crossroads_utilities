@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """reg_decode.py -- decode a register value into its fields from a build's macro dump (T3).
 
 A model never splits a register value into fields itself. The field macros come from the build's own
@@ -22,7 +26,8 @@ field mask; the field's value is named when it equals one of them (field value 0
 ``..._NAME = 0`` both name the field).
 
 CLI: ``reg_decode.py PROJECT --build B [--source FILE] --include H [...] --register REG --value V
-[--json]``; explicit mode as c_eval (``--compiler C --flags "..." [--include H ...]``).
+[--json]``; explicit mode as c_eval (``--compiler C --flags "..." [--include H ...]``); or
+``--raw VALUE [--width N] [--json]`` (no project or register needed; lists set bits only).
 
 JSON: ``{"register": REG, "value": int, "style": "mask_ofs"|"mask_shift"|"m_s",
 "fields": [{"field", "mask", "shift", "value", "name": str|null}], "unassigned_bits": int}``
@@ -418,6 +423,25 @@ def emit(data):
     print(json.dumps(data, indent=1))
 
 
+def decode_raw(value: int, width: int | None = None) -> dict:
+    """List set bits of ``value`` with decimal and hex bit values; no register meaning inferred."""
+    if width is None:
+        width = 16 if 0 <= value <= 0xFFFF else max(32, value.bit_length())
+    bits = []
+    for b in range(width):
+        if (value >> b) & 1:
+            mask = 1 << b
+            bits.append({"bit": b, "dec": mask, "hex": hex(mask)})
+    return {
+        "raw": True,
+        "value": value,
+        "hex": hex(value),
+        "width": width,
+        "bits_set": [x["bit"] for x in bits],
+        "bits": bits,
+    }
+
+
 def main(argv=None):
     global backends_evaluate
     project_facts = _load_project_facts()
@@ -434,6 +458,8 @@ def main(argv=None):
     includes = []
     reg = None
     value = None
+    raw_value = None
+    width = None
     as_json = False
 
     i = 0
@@ -459,6 +485,14 @@ def main(argv=None):
             value = tokens[i + 1]; i += 2; continue
         if tok.startswith("--value="):
             value = tok.split("=", 1)[1]; i += 1; continue
+        if tok == "--raw":
+            raw_value = tokens[i + 1]; i += 2; continue
+        if tok.startswith("--raw="):
+            raw_value = tok.split("=", 1)[1]; i += 1; continue
+        if tok == "--width":
+            width = tokens[i + 1]; i += 2; continue
+        if tok.startswith("--width="):
+            width = tok.split("=", 1)[1]; i += 1; continue
         if tok == "--compiler":
             compiler = tokens[i + 1]; i += 2; continue
         if tok.startswith("--compiler="):
@@ -472,6 +506,25 @@ def main(argv=None):
         if not tok.startswith("-"):
             project = tok; i += 1; continue
         i += 1
+
+    if raw_value is not None:
+        try:
+            raw_int = int(raw_value, 0)
+        except ValueError:
+            print("reg_decode: bad --raw value %r" % raw_value, file=sys.stderr)
+            return EXIT_UNKNOWN_REGISTER
+        width_int = None
+        if width is not None:
+            try:
+                width_int = int(width, 0)
+            except ValueError:
+                print("reg_decode: bad --width %r" % width, file=sys.stderr)
+                return EXIT_UNKNOWN_REGISTER
+            if width_int <= 0:
+                print("reg_decode: --width must be positive, got %d" % width_int, file=sys.stderr)
+                return EXIT_UNKNOWN_REGISTER
+        emit(decode_raw(raw_int, width_int))
+        return EXIT_OK
 
     if value is None:
         print("reg_decode: --value is required", file=sys.stderr)

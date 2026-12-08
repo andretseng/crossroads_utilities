@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """when_runs.py PROJECT --build B FUNCTION [FUNCTION ...] : who calls a function, up to main() or an interrupt handler, with the loops and
 conditions each call sits in and the values of the constants in those conditions, from the compiler's AST. "How often is X computed" is read from
 this chain, not guessed.

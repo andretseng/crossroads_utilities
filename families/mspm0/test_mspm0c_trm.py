@@ -7,11 +7,24 @@ import sys
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import trm_index_fixture  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 INDEX = ROOT / "notes/register_index.py"
-IDX = Path("/tmp/utilities_codex/idx6/c")
+IDX = None  # built by setUpModule from the TRM PDF (trm_index_fixture)
 SDK = Path.home() / "ti/mspm0_sdk_2_11_00_07/source/ti/devices/msp/m0p"
 HEADERS = {"c110x": "mspm0c110x.h", "c1105_c1106": "mspm0c1105_c1106.h"}
+_TMP = None
+
+
+def setUpModule():
+    global IDX, _TMP
+    _TMP, IDX = trm_index_fixture.build("slau893c.pdf", {d: SDK / h for d, h in HEADERS.items()})
+
+
+def tearDownModule():
+    _TMP.cleanup()
 
 
 def records(device):

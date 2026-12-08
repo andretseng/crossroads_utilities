@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """pdf_facts.py PDF find REGEX [--limit N] | pages A[-B] [--grep REGEX] : text of a datasheet / TRM / errata PDF as ledger facts, with the page.
 
 Why (AM275x crystal question 2026-11-26): "how to connect an unused oscillator" and "reset value of the oscillator control" are document text; no tool could record a line of a PDF, so a claim about them

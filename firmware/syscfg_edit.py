@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """syscfg_edit.py PROJECT --build B 'LHS = value' ['LHS = value' ...] [--apply] [--json] : change a project's .syscfg by script, only while CCS Studio is closed (user 2026-11-25).
 
 Why not edit the file blindly: the .syscfg header says a hand edit gets no validation until SysConfig loads it. So this tool does what CCS would do with it first:

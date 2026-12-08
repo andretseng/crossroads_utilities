@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """preprocess.py -- which lines this build compiles, and their expanded text (D2).
 
 A model can reason about preprocessor conditionals, but it cannot see what a *particular*

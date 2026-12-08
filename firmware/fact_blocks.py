@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """fact_blocks.py — Render selected [F..] facts from $LEDGER_DIR/facts.jsonl as verbatim markdown blocks.
 
 Usage:

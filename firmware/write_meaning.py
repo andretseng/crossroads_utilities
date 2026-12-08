@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """Join compiler-derived register writes, decoded fields, and document lookup results."""
 from __future__ import annotations
 import argparse, contextlib, io, json, re, shlex, sys

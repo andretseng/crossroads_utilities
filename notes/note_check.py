@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """note_check.py — evidence checks for a note (D11, item 8).
 
 Findings (each {"kind", "line", "detail"}), exit 1 when any error:

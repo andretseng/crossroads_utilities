@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """func_formulas.py PROJECT --build B FILE FUNCTION [FUNCTION ...] : what each function WRITES OUT (through pointers, members, arrays, globals, return),
 with its local variables replaced by their expressions, so the meaning of an output is read from the code and not from its name.
 A local that depends on a branch or loop keeps its name and every place that sets it is listed. func_actions.py prints this too.

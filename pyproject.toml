@@ -3,7 +3,9 @@ name = "utilities"
 version = "0.1.0"
 description = "Deterministic firmware/FOC/ADC/doc evidence tools used by the evidence profile (stdlib only; clang, tiarmclang, sysconfig are external programs)"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "pymupdf>=1.27,<3",
+]
 
 [tool.uv]
 package = false

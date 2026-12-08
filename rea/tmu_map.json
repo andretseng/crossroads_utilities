@@ -1,0 +1,135 @@
+{
+ "meta": {
+  "generated_by": "tmu_map.py",
+  "header": "/home/andre/ti/am13e230x_sdk_26_01_00_03/source/mathlib/fastrts/fastrts_tmu.h",
+  "header_sha256_16": "2b850f69f52fb658",
+  "compiler": "/home/andre/ti/ti_cgt_arm_llvm_4.0.4.LTS/bin/tiarmclang",
+  "sweep_variants": 24,
+  "signature_rule": "signature = full 32-bit hex (word0, word1) of ldc/stc/cdp p0 as emitted by this compiler, unmasked. Sites whose exact signature was not produced by the sweep come out UNMAPPED (widen --sweep); FASTRTS_TMU_clearFlags and setFlags intentionally share one signature: they differ only in the GPR operands' values, not encoding."
+ },
+ "ops": {
+  "FASTRTS_TMU_clearFlags": {
+   "intrinsic": "__arm_cx3",
+   "hdr_arg": 0,
+   "signatures": {
+    "ee810001": [
+     "cdp p0, #0x8, c0, c1, c1, #0x0"
+    ]
+   }
+  },
+  "FASTRTS_TMU_getFlags": {
+   "intrinsic": "__arm_cx3",
+   "hdr_arg": 0,
+   "signatures": {
+    "ee821001": [
+     "cdp p0, #0x8, c1, c2, c1, #0x0"
+    ]
+   }
+  },
+  "FASTRTS_TMU_setFlags": {
+   "intrinsic": "__arm_cx3",
+   "hdr_arg": 0,
+   "signatures": {
+    "ee800001": [
+     "cdp p0, #0x8, c0, c0, c1, #0x0"
+    ]
+   }
+  },
+  "acosf_tmu": {
+   "intrinsic": "__arm_vcx2_u32",
+   "hdr_arg": 3,
+   "signatures": {
+    "ec302091": [
+     "ldc p0, c2, [r0], #-580"
+    ],
+    "ec304084": [
+     "ldc p0, c4, [r0], #-528"
+    ]
+   }
+  },
+  "asinf_tmu": {
+   "intrinsic": "__arm_vcx2_u32",
+   "hdr_arg": 3,
+   "signatures": {
+    "ec302091": [
+     "ldc p0, c2, [r0], #-580"
+    ],
+    "ec304084": [
+     "ldc p0, c4, [r0], #-528"
+    ]
+   }
+  },
+  "atan2f_tmu": {
+   "intrinsic": "__arm_vcx2_u32",
+   "hdr_arg": 2,
+   "signatures": {
+    "ec303083": [
+     "ldc p0, c3, [r0], #-524"
+    ]
+   }
+  },
+  "atanf_tmu": {
+   "intrinsic": "__arm_vcx2_u32",
+   "hdr_arg": 2,
+   "signatures": {
+    "ec302080": [
+     "ldc p0, c2, [r0], #-512"
+    ]
+   }
+  },
+  "cosf_tmu": {
+   "intrinsic": "__arm_vcx2_u32",
+   "hdr_arg": 1,
+   "signatures": {
+    "ec301011": [
+     "ldc p0, c1, [r0], #-68"
+    ]
+   }
+  },
+  "divf_tmu": {
+   "intrinsic": "__arm_vcx3_u32",
+   "hdr_arg": 0,
+   "signatures": {
+    "ec802020": [
+     "stc p0, c2, [r0], {32}"
+    ]
+   }
+  },
+  "expf_tmu": {
+   "intrinsic": "__arm_vcx2_u32",
+   "hdr_arg": 4,
+   "signatures": {
+    "ec311001": [
+     "ldc p0, c1, [r1], #-4"
+    ]
+   }
+  },
+  "logf_tmu": {
+   "intrinsic": "__arm_vcx2_u32",
+   "hdr_arg": 5,
+   "signatures": {
+    "ec312010": [
+     "ldc p0, c2, [r1], #-64"
+    ]
+   }
+  },
+  "sinf_tmu": {
+   "intrinsic": "__arm_vcx2_u32",
+   "hdr_arg": 0,
+   "signatures": {
+    "ec301001": [
+     "ldc p0, c1, [r0], #-4"
+    ]
+   }
+  },
+  "sqrtf_tmu": {
+   "intrinsic": "__arm_vcx2_u32",
+   "hdr_arg": 3,
+   "signatures": {
+    "ec301090": [
+     "ldc p0, c1, [r0], #-576"
+    ]
+   }
+  }
+ }
+}

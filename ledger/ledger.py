@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """ledger.py: the facts the tools recorded in $LEDGER_DIR, and an offline check of an answer against them. Standard library only.
 
   ledger.py show                  the facts, by function or subject

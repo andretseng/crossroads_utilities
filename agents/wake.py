@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """wake.py: let an agent stop waiting. It registers a watch, ends its turn, and gets a message in its pane later.
 
   wake.py add --msg TEXT [--to PANE] (--file PATH | --idle PANE | --pid PID | --cmd SHELL | --after SEC)...

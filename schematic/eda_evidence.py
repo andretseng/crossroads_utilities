@@ -1,3 +1,7 @@
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["openpyxl>=3.1,<4", "olefile>=0.46,<1"]
+# ///
 """Read-only EDA export inspection. All facts retain their source file and locator."""
 
 from __future__ import annotations
