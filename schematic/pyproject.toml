@@ -3,7 +3,7 @@ name = "schematic-evidence"
 version = "0.1.0"
 description = "Read-only parsers and queries for schematic and PCB connectivity exports and BOMs"
 requires-python = ">=3.11"
-dependencies = ["openpyxl>=3.1,<4", "olefile>=0.46,<1"]
+dependencies = ["openpyxl>=3.1,<4", "olefile>=0.46,<1", "pymupdf>=1.27,<3"]
 
 [tool.uv]
 package = false

@@ -19,7 +19,14 @@ uv run --offline python eda_evidence.py net netlist.json CAN_STB
 uv run --offline python eda_evidence.py compare ipc.json netlist.json
 uv run --offline python eda_evidence.py inspect netlist.json --bom bom.json
 uv run --offline python eda_evidence.py verify netlist.json --bom bom.json
+uv run --offline python eda_prepare.py ingest --package package.zip --board BOARD_001 --stage /tmp/stage
+uv run --offline python eda_prepare.py ingest --pdf-only drawing.pdf --board BOARD_PDF --stage /tmp/stage
+uv run --offline python eda_prepare.py verify /tmp/stage [--allow-partial]
+uv run --offline python eda_prepare.py promote /tmp/stage --raw-dir /path/to/RAW [--allow-partial]
+uv run --offline python eda_prepare.py query /path/to/RAW --board BOARD_001 --component U14
 ```
+
+`eda_prepare.py` unifies Track A (design package ZIP/directory) and Track B (PDF-only, auto-detecting Altium via `altium_pdf_nets.py` and OrCAD via `orcad_pdf_nets.py`, falling back to `pdf_only_visual` for unsupported/scanned PDFs) into flat sidecar retention (`<board>.pdf`, `<board>.netlist.json`, optional `<board>.bom.json`/`<board>.ipc.json`, `<board>.validation.json`, `<board>.manifest.json`). `eda_evidence.py` accepts `schema_version: "1.0"` PDF-vector netlists (`altium-pdf-vector`, `orcad-pdf-vector`, `kicad-pdf-vector`), keeping their `partial` status visible.
 
 `export` writes the full normalized netlist/IPC model; `bom` writes the full BOM
 model. Both can be reloaded from JSON. Do not redirect output onto an input file.

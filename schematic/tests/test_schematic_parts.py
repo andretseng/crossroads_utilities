@@ -1,7 +1,7 @@
 import subprocess, sys, unittest
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent.parent   # the tools live in schematic/, the tests in schematic/tests/
 PDF = Path.home() / "llm-wiki/RAW/E63_Gan_ESC_2026_1203.pdf"
 
 

@@ -243,7 +243,10 @@ def _eda_json(path: Path) -> dict:
         check_envelope(data)
     except ValueError as exc:
         raise ParseError(str(exc)) from exc
-    if data.get("format") not in {"altium-native", "orcad-dsn-native", "kicad-sexpr", "kicad-xml", "ipc-d-356"}:
+    if data.get("format") not in {
+        "altium-native", "orcad-dsn-native", "kicad-sexpr", "kicad-xml", "ipc-d-356",
+        "orcad-pdf-vector", "kicad-pdf-vector", "altium-pdf-vector",
+    }:
         raise ParseError("JSON is not a supported schematic/IPC netlist")
     if not isinstance(data.get("components"), list) or not isinstance(data.get("nets"), list):
         raise ParseError("Native netlist JSON requires components and nets arrays")

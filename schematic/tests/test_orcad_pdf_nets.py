@@ -1,5 +1,5 @@
 """Tests for orcad_pdf_nets.py. Synthetic pages pin each rule; real files (skipped when absent) pin the measured cases.
-Opt-in score against a native netlist: ORCAD_TRUTH=~/exploring_lab/schematic_truth/proc190a_truth.json.gz
+Opt-in score against a native netlist: ORCAD_TRUTH=~/exploring_lab/answers/am275x_evm_pdf_netlist/reference/proc190a_truth.json.gz
 (eda_netlist.py export of PROC190A_SCH.DSN from TI sprr511a.zip); needs RAW/PROC190A_SCH.pdf too."""
 import collections
 import gzip
@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pymupdf as fitz
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent.parent   # the tools live in schematic/, the tests in schematic/tests/
 sys.path.insert(0, str(HERE))
 import orcad_pdf_nets as T  # noqa: E402
 
@@ -132,6 +132,19 @@ class Synthetic(unittest.TestCase):
         self.assertIn("not an OrCAD", T.check_family(pg))
         self.assertIsNone(T.check_family(self.doc.new_page()))   # empty page: nothing to rebuild, not an error
 
+    def test_to_netlist_deduplicates_local_net_names_and_emits_schema_1_0(self):
+        two_part_page(self.doc, "R1", "R2", "NETA", "SIGX")
+        two_part_page(self.doc, "R3", "R4", "NETA", "SIGX")
+        nl = T.to_netlist("", self.doc, [1, 2])
+        self.assertEqual(nl["schema_version"], "1.0")
+        self.assertEqual(nl["format"], "orcad-pdf-vector")
+        self.assertEqual(nl["completeness"], "partial")
+        names = [n["name"] for n in nl["nets"]]
+        self.assertEqual(len(names), len(set(names)), f"duplicate net names: {names}")
+        local_nets = [n for n in nl["nets"] if "NETA" in n["aliases"] or n["name"] == "NETA"]
+        self.assertEqual(len(local_nets), 2)
+        self.assertTrue(any(d["code"] == "pdf_vector_partial" for d in nl["diagnostics"]))
+
 
 @unittest.skipUnless(E63.is_file(), "E63 schematic pdf missing")
 class E63Page(unittest.TestCase):
@@ -211,6 +224,39 @@ class E63Page(unittest.TestCase):
         self.assertEqual([x["ref"] for x in c["input"]["links"]], ["R74"])
         self.assertEqual({k: v["ref"] for k, v in c["input"]["r_leg"].items()}, {"IN+": "R23", "IN-": "R22"})
         self.assertEqual(c["output"]["r_series"]["ref"], "R57")
+
+    def test_netlist_schema_1_0_integrates_with_eda_evidence(self):
+        nl = T.to_netlist(str(E63), fitz.open(E63), [1, 2, 3])
+        self.assertEqual(nl["schema_version"], "1.0")
+        self.assertEqual(nl["format"], "orcad-pdf-vector")
+        self.assertEqual(nl["completeness"], "partial")
+        self.assertEqual(len(nl["source"]["sha256"]), 64)
+        self.assertEqual(len(nl["upstream_sources"]), 1)
+        u7_nodes = [nd for n in nl["nets"] for nd in n["nodes"] if nd["ref"] == "U7"]
+        self.assertIn(("4", "IN+"), {(nd["pin"], nd["pinfunction"]) for nd in u7_nodes})
+        ev_py = Path.home() / "utilities/schematic/eda_evidence.py"
+        ev_venv = Path.home() / "utilities/schematic/.venv/bin/python"
+        if not (ev_py.is_file() and ev_venv.is_file()):
+            self.skipTest("~/utilities/schematic environment missing")
+        with tempfile.TemporaryDirectory() as td:
+            out_json = Path(td) / "e63.netlist.json"
+            out_json.write_text(json.dumps(nl, indent=2), encoding="utf-8")
+            insp = subprocess.run([str(ev_venv), str(ev_py), "inspect", str(out_json)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(insp.returncode, 0, insp.stderr)
+            insp_data = json.loads(insp.stdout)
+            self.assertEqual(insp_data["status"], "partial")
+            self.assertFalse(any(d["code"] == "legacy_json" for d in insp_data["diagnostics"]))
+            self.assertEqual(insp_data["duplicate_net_names"], [])
+            ver = subprocess.run([str(ev_venv), str(ev_py), "verify", str(out_json)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(ver.returncode, 1)                 # partial PDF netlist cannot pass strict complete verify
+            comp = subprocess.run([str(ev_venv), str(ev_py), "component", str(out_json), "U7"], capture_output=True, text=True, timeout=60)
+            self.assertEqual(comp.returncode, 0, comp.stderr)
+            comp_data = json.loads(comp.stdout)
+            self.assertEqual(comp_data["component"]["value"], "INA181A2IDCKR")
+            self.assertIn(("4", "IN+", "VS_AP"), {(p["pin"], p["pinfunction"], p["net"]) for p in comp_data["pins"]})
+            net_q = subprocess.run([str(ev_venv), str(ev_py), "net", str(out_json), "IS_A"], capture_output=True, text=True, timeout=60)
+            self.assertEqual(net_q.returncode, 0, net_q.stderr)
+            self.assertEqual(json.loads(net_q.stdout)["completeness"], "partial")
 
     def test_cli_part_query(self):
         out = subprocess.run([sys.executable, str(HERE / "orcad_pdf_nets.py"), str(E63), "--page", "1", "--part", "R13"],

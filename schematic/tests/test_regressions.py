@@ -270,6 +270,32 @@ class RegressionTests(unittest.TestCase):
         self.assertEqual({n["pin"] for net in data["nets"] for n in net["nodes"]}, {"1", "2", "3", "4"})
         self.assertEqual(data["completeness"], "complete")
 
+    def test_pdf_vector_netlist_json_roundtrip_and_partial_status(self):
+        payload = {
+            "schema_version": "1.0",
+            "parser_version": "0.2.1-pdf-orcad",
+            "format": "orcad-pdf-vector",
+            "completeness": "partial",
+            "source": {"path": "/raw/board.pdf", "sha256": "a" * 64, "pages": [1], "tool": "orcad_pdf_nets.py"},
+            "upstream_sources": [{"path": "/raw/board.pdf", "sha256": "a" * 64}],
+            "sheets": ["page_1"],
+            "components": [{"ref": "U7", "value": "INA181", "footprint": "", "sheet": "page_1", "fields": {"dni": False}}],
+            "nets": [{"name": "VS_AP", "code": "", "aliases": [], "source": {"file": "/raw/board.pdf", "pages": [1]},
+                      "nodes": [{"ref": "U7", "pin": "4", "pinfunction": "IN+", "pintype": "", "source": {"file": "/raw/board.pdf", "page": 1}}]}],
+            "diagnostics": [{"code": "pdf_vector_partial", "message": "Reconstructed from PDF only", "severity": "unsupported", "source": {"pages": [1]}}],
+        }
+        p = self.write("board.netlist.json", json.dumps(payload))
+        loaded = ev.load_netlist(p)
+        self.assertEqual(loaded["format"], "orcad-pdf-vector")
+        self.assertEqual(loaded["completeness"], "partial")
+        self.assertEqual(loaded["source"]["sha256"], "a" * 64)
+        self.assertFalse(any(d["code"] == "legacy_json" for d in loaded["diagnostics"]))
+        self.assertEqual(ev.validate(loaded)["status"], "partial")
+        q = ev.query_component(loaded, "U7")
+        self.assertEqual(q["pins"][0]["pinfunction"], "IN+")
+        self.assertEqual(ev.main(["inspect", str(p)]), 0)
+        self.assertEqual(ev.main(["verify", str(p)]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

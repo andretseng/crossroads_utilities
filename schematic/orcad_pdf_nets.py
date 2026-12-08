@@ -34,13 +34,17 @@ from __future__ import annotations
 
 import argparse
 import collections
+import hashlib
 import json
 import math
+from pathlib import Path
 import re
 import sys
 
 import pymupdf as fitz
 
+SCHEMA_VERSION = "1.0"
+PARSER_VERSION = "0.2.1-pdf-orcad"
 WIRE, RED, BLUE, DOT, GRAY = (0.5, 0.0, 0.25), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 1.0), (0.5, 0.5, 0.5)
 T = 0.5
 DESIG = re.compile(r"^[A-Z]{1,4}\d+[A-Z]?$")                    # only in the refdes colour (values like 0E, 10K start with a digit)
@@ -408,53 +412,199 @@ def doc_nets(doc, pages, labels_global: bool = False) -> list:
                 continue
             for name in (n["labels"] if labels_global else n["symbols"]):
                 uf.union(("name", name), node)
-    out = collections.defaultdict(lambda: {"names": set(), "pins": [], "pin_names": [], "pages": set(), "unnamed_symbol": False})
+    out = collections.defaultdict(lambda: {
+        "names": set(), "pins": [], "pin_names": [], "pages": set(),
+        "unnamed_symbol": False, "name_conflict": False, "dni": set(),
+    })
     for node, pg, n in per:
-        o = out[uf.find(node)]; o["names"] |= set(n["labels"]); o["pages"].add(pg); o["unnamed_symbol"] |= n["unnamed_symbol"]
+        o = out[uf.find(node)]; o["names"] |= set(n["labels"]); o["pages"].add(pg)
+        o["unnamed_symbol"] |= n["unnamed_symbol"]; o["name_conflict"] |= n.get("name_conflict", False)
+        o["dni"] |= set(n.get("dni", ()))
         o["pins"] += [(r, p, pg) for r, p in n["pins"]]; o["pin_names"] += n["pin_names"]
     return [{"names": sorted(v["names"]), "pages": sorted(v["pages"]), "pins": v["pins"], "pin_names": v["pin_names"],
-             "unnamed_symbol": v["unnamed_symbol"]}
+             "unnamed_symbol": v["unnamed_symbol"], "name_conflict": v["name_conflict"], "dni": sorted(v["dni"])}
             for v in out.values() if v["pins"] or v["names"]]
 
 
-def to_netlist(pdf: str, doc, pages) -> dict:
-    """The normalized netlist shape of ~/utilities/schematic (components + nets of {ref, pin}) so csa/ and other netlist tools run on a
-    PDF-only board (2026-12-05 task 12: the model computed the CSA filter cutoffs by hand because csa_circuit.py needs a netlist).
-    Only certain links are written. A two-pin part whose numbers are not printed gets pins "a" and "b" (its two ends, not pin numbers);
-    pins with an unresolved owner or number are left out (listed in "unresolved"). A net without a printed name is named
-    "?p<page>_<n>" ("?gnd..." when it touches an unnamed power symbol): never a guessed name. Values: schematic_parts.py."""
-    sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _diagnostic(code: str, message: str, source: dict | None = None, severity: str = "warning") -> dict:
+    return {"code": code, "message": message, "severity": severity, "source": source or {}}
+
+
+def to_netlist(pdf: str, doc, pages, skipped_pages: list[int] | None = None) -> dict:
+    """Emit schema_version 1.0 normalized netlist JSON compatible with both ~/utilities/schematic/eda_evidence.py and ~/utilities/csa.
+    Only certain links are written; completeness is always "partial" with unresolved items in diagnostics and unresolved.
+    Two-pin parts without printed pin numbers get synthetic ends "a" and "b". Pin names populate node.pinfunction.
+    Unnamed nets are named "?p<page>_<n>" ("?gnd..." when touching an unnamed power symbol). Values come from schematic_parts.py."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     import schematic_parts as SP
+    pdf_path = Path(pdf) if pdf else None
+    has_file = bool(pdf_path and pdf_path.is_file())
+    resolved_pdf = str(pdf_path.resolve()) if has_file else str(pdf or "")
+    pdf_sha256 = _sha256_file(pdf_path) if has_file else ""
+    pages = list(pages)
     nets = doc_nets(doc, pages)
     values = {}
-    for pg in pages:
-        words = SP.words_by_page(pdf, pg).get(pg, [])
-        for w in words:
-            if SP.DESIG.match(w[4]) and w[4] not in values:
-                c = SP.value_of(words, w)
-                if c and not (len(c) > 1 and c[1][1] - c[0][1] < SP.TIE):
-                    values[w[4]] = c[0][0]
-    ends = collections.defaultdict(list)                      # ref -> [(net index, pin)]
-    for i, n in enumerate(nets):
-        for r, p, _ in n["pins"]:
-            if r:
-                ends[r].append((i, p))
-    out_nets = [{"name": n["names"][0] if len(n["names"]) == 1 else
-                 ("?gnd" if n["unnamed_symbol"] and not n["names"] else "?") + f"p{n['pages'][0]}_{i}" if not n["names"] else "|".join(n["names"]),
-                 "nodes": []} for i, n in enumerate(nets)]
+    if has_file:
+        for pg in pages:
+            words = SP.words_by_page(str(pdf_path), pg).get(pg, [])
+            for w in words:
+                if SP.DESIG.match(w[4]) and w[4] not in values:
+                    c = SP.value_of(words, w)
+                    if c and not (len(c) > 1 and c[1][1] - c[0][1] < SP.TIE):
+                        values[w[4]] = c[0][0]
+    ends = collections.defaultdict(list)                      # ref -> [(net index, pin, page, pin_name)]
+    comp_pages = collections.defaultdict(set)
+    dni_refs = set()
     unresolved = []
-    for r, lst in ends.items():
+    diagnostics = [_diagnostic(
+        "pdf_vector_partial",
+        "Connectivity reconstructed from OrCAD vector PDF only; hidden pin numbers, unresolved owners, buses, and hierarchy are not covered.",
+        {"file": resolved_pdf, "pages": pages},
+        severity="unsupported",
+    )]
+    unresolved_owners = []
+    for i, n in enumerate(nets):
+        dni_refs |= set(n.get("dni", ()))
+        for (r, p, pg), nm in zip(n["pins"], n["pin_names"]):
+            if r:
+                ends[r].append((i, p, pg, nm or ""))
+                comp_pages[r].add(pg)
+            else:
+                unresolved_owners.append((i, p, pg))
+    raw_names = []
+    for i, n in enumerate(nets):
+        if len(n["names"]) == 1:
+            raw_names.append(n["names"][0])
+        elif len(n["names"]) > 1:
+            raw_names.append("|".join(n["names"]))
+        else:
+            raw_names.append(("?gnd" if n["unnamed_symbol"] else "?") + f"p{n['pages'][0]}_{i}")
+    name_counts = collections.Counter(raw_names)
+    out_nets = []
+    for i, n in enumerate(nets):
+        raw = raw_names[i]
+        is_dup = name_counts[raw] > 1
+        canonical = f"{raw}@p{n['pages'][0]}_{i}" if is_dup else raw
+        aliases = sorted(set(n["names"]) - {canonical}) if n["names"] else []
+        out_nets.append({
+            "name": canonical,
+            "code": "",
+            "aliases": aliases,
+            "source": {
+                "file": resolved_pdf,
+                "pages": list(n["pages"]),
+                "unnamed_symbol": bool(n["unnamed_symbol"]),
+                "name_conflict": bool(n.get("name_conflict", False)),
+            },
+            "nodes": [],
+        })
+        if n["unnamed_symbol"]:
+            diagnostics.append(_diagnostic(
+                "unnamed_symbol",
+                f"Net {canonical} touches a power or off-page symbol without a printed name.",
+                {"file": resolved_pdf, "pages": list(n["pages"]), "net": canonical},
+                severity="warning",
+            ))
+        if n.get("name_conflict", False):
+            diagnostics.append(_diagnostic(
+                "name_conflict",
+                f"Net {canonical} has conflicting printed labels and was not merged across pages.",
+                {"file": resolved_pdf, "pages": list(n["pages"]), "net": canonical, "labels": list(n["names"])},
+                severity="warning",
+            ))
+    for i, p, pg in unresolved_owners:
+        label = f"?.{p or '?'}"
+        net_name = out_nets[i]["name"]
+        unresolved.append(f"{label}: pin with unresolved component owner on net {net_name} (p.{pg})")
+        diagnostics.append(_diagnostic(
+            "unresolved_owner",
+            f"Pin {label} has an unresolved component owner on net {net_name}.",
+            {"file": resolved_pdf, "page": pg, "net": net_name, "pin": p or "?"},
+            severity="warning",
+        ))
+    synthetic_two_pin_refs = []
+    node_seen = [{} for _ in out_nets]                        # per net: (ref, pin) -> node dict
+    for r, lst in sorted(ends.items()):
         blind = [x for x in lst if x[1] is None]
         if blind and len(lst) == 2 and len(blind) == 2:
-            lst = [(lst[0][0], "a"), (lst[1][0], "b")]
-        for i, p in lst:
+            lst = [(lst[0][0], "a", lst[0][2], lst[0][3]), (lst[1][0], "b", lst[1][2], lst[1][3])]
+            synthetic_two_pin_refs.append(r)
+        for i, p, pg, nm in lst:
+            net_name = out_nets[i]["name"]
             if p is None:
-                unresolved.append(f"{r}: a pin without a readable number on net {out_nets[i]['name']}")
-            else:
-                out_nets[i]["nodes"].append({"ref": r, "pin": p})
-    return {"source": {"pdf": pdf, "pages": list(pages), "tool": "orcad_pdf_nets.py"},
-            "components": [{"ref": r, "value": values.get(r, "")} for r in sorted(ends)],
-            "nets": [n for n in out_nets if n["nodes"]], "unresolved": unresolved}
+                unresolved.append(f"{r}: a pin without a readable number on net {net_name}")
+                diagnostics.append(_diagnostic(
+                    "unresolved_pin_number",
+                    f"{r} has a pin without a readable number on net {net_name}.",
+                    {"file": resolved_pdf, "page": pg, "ref": r, "net": net_name},
+                    severity="warning",
+                ))
+                continue
+            existing = node_seen[i].get((r, p))
+            if existing is not None:
+                if nm and not existing["pinfunction"]:
+                    existing["pinfunction"] = nm
+                continue
+            node = {
+                "ref": r,
+                "pin": p,
+                "pinfunction": nm,
+                "pintype": "",
+                "source": {"file": resolved_pdf, "page": pg},
+            }
+            node_seen[i][(r, p)] = node
+            out_nets[i]["nodes"].append(node)
+    if synthetic_two_pin_refs:
+        diagnostics.append(_diagnostic(
+            "synthetic_two_pin_ends",
+            f"{len(synthetic_two_pin_refs)} two-pin parts without printed pin numbers were assigned synthetic pins a/b.",
+            {"file": resolved_pdf, "refs": sorted(synthetic_two_pin_refs)},
+            severity="info",
+        ))
+    if skipped_pages:
+        diagnostics.append(_diagnostic(
+            "skipped_non_circuit_pages",
+            f"Skipped {len(skipped_pages)} page(s) without OrCAD vector wires during auto page selection.",
+            {"file": resolved_pdf, "pages": sorted(skipped_pages)},
+            severity="info",
+        ))
+    source_obj = {"path": resolved_pdf, "sha256": pdf_sha256, "pages": pages, "tool": "orcad_pdf_nets.py"}
+    upstream_sources = [{"path": resolved_pdf, "sha256": pdf_sha256}] if has_file else []
+    components = [
+        {
+            "ref": r,
+            "value": values.get(r, ""),
+            "footprint": "",
+            "sheet": ",".join(f"page_{pg}" for pg in sorted(comp_pages[r])),
+            "fields": {
+                "dni": r in dni_refs,
+                "value_source": "schematic_parts.py" if r in values else "",
+            },
+            "source": {"file": resolved_pdf, "pages": sorted(comp_pages[r])},
+        }
+        for r in sorted(ends)
+    ]
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "parser_version": PARSER_VERSION,
+        "format": "orcad-pdf-vector",
+        "completeness": "partial",
+        "source": source_obj,
+        "upstream_sources": upstream_sources,
+        "sheets": [f"page_{pg}" for pg in pages],
+        "components": components,
+        "nets": [n for n in out_nets if n["nodes"]],
+        "diagnostics": diagnostics,
+        "unresolved": unresolved,
+    }
 
 
 def check_family(page) -> str | None:
@@ -472,14 +622,26 @@ def main(argv=None):
     ap.add_argument("pdf")
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--page", type=int, help="one page, 1-based")
-    g.add_argument("--pages", help="A-B: several pages, nets joined across pages by power / off-page names")
+    g.add_argument("--pages", help="A-B, or 'auto' to select all pages containing OrCAD vector wires")
     ap.add_argument("--part", help="print only the nets touching this refdes")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--netlist", metavar="OUT.json", help="write the normalized netlist (components + nets) for ~/utilities/csa etc.")
     a = ap.parse_args(argv)
     doc = fitz.open(a.pdf)
+    skipped_pages = []
     if a.page:
         pages = [a.page]
+    elif a.pages.strip().lower() == "auto":
+        pages = []
+        for pg in range(1, len(doc) + 1):
+            dr = doc[pg - 1].get_drawings()
+            if dr and any(col(x) == WIRE for x in dr):
+                pages.append(pg)
+            else:
+                skipped_pages.append(pg)
+        if not pages:
+            print(f"NOT SUPPORTED: no page in {a.pdf} ({len(doc)} page(s)) contains OrCAD wire colour {WIRE}", file=sys.stderr)
+            return 2
     else:
         lo, hi = (int(x) for x in a.pages.split("-"))
         pages = list(range(lo, hi + 1))
@@ -490,8 +652,8 @@ def main(argv=None):
         if why:
             print("NOT SUPPORTED: " + why, file=sys.stderr); return 2
     if a.netlist:
-        nl = to_netlist(a.pdf, doc, pages)
-        __import__("pathlib").Path(a.netlist).write_text(json.dumps(nl, indent=1, ensure_ascii=False) + "\n")
+        nl = to_netlist(a.pdf, doc, pages, skipped_pages=skipped_pages)
+        Path(a.netlist).write_text(json.dumps(nl, indent=1, ensure_ascii=False) + "\n")
         print(f"wrote {a.netlist}: {len(nl['components'])} parts, {len(nl['nets'])} nets, {len(nl['unresolved'])} unresolved pins "
               "(two-pin parts without printed numbers use pins a/b)")
         return 0
