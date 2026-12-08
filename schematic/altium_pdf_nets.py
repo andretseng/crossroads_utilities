@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["pymupdf>=1.27,<3"]
+# dependencies = ["pymupdf>=2.2,<3"]
 # ///
 """altium_pdf_nets.py PDF (--page N | --pages A-B|auto) [--part REF] [--json] [--netlist OUT.json] :
 rebuild schematic connectivity from an Altium Designer vector PDF alone, with no native file or netlist.

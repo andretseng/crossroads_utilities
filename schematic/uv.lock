@@ -451,7 +451,7 @@ dependencies = [
 requires-dist = [
     { name = "olefile", specifier = ">=0.46,<1" },
     { name = "openpyxl", specifier = ">=3.1,<4" },
-    { name = "pymupdf", specifier = ">=1.27,<3" },
+    { name = "pymupdf", specifier = ">=2.2,<3" },
 ]
 
 [[package]]

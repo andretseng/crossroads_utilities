@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["pymupdf>=1.27,<3"]
+# dependencies = ["pymupdf>=2.2,<3"]
 # ///
 """orcad_pdf_nets.py PDF (--page N | --pages A-B) [--part REF] [--json] : rebuild schematic connectivity from an OrCAD-Capture-style PDF
 alone, with no native file or netlist (2026-12-04/05; e63 task 11: the model spent 6 calls writing its own PyMuPDF code and still could not

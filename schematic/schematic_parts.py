@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["pymupdf>=1.27,<3"]
+# dependencies = ["pymupdf>=2.2,<3"]
 # ///
 """schematic_parts.py PDF [--page N] DESIGNATOR [DESIGNATOR ...] | --all : the value printed with each part on a schematic PDF
 (2026-12-04, e63 bus-voltage run: the model found R53 on the page with pdf_facts but could not tell which printed value is R53's, so the
