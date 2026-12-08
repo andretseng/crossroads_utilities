@@ -217,7 +217,7 @@ class Source:
             hits = self.map.get(sec, [])
             loads = {h["load"] for h in hits}
             if len(loads) > 1:
-                probs.append(f"{sec}: mapped at {[hex(x) for x in sorted(loads)]} -- ambiguous, refusing")
+                probs.append(f"FATAL {sec}: mapped at {[hex(x) for x in sorted(loads)]} -- ambiguous, refusing")
             elif hits:
                 e_map = hits[0]
         if self.proj is not None:
@@ -225,7 +225,7 @@ class Source:
         if e_map and e_lf:
             if (e_map["load"], e_map["size"]) != (e_lf["load"], None if e_map["shared_size"] else e_lf["size"]) \
                     or e_map["member"] != e_lf["member"]:
-                probs.append(f"{sec}: mapfile {e_map} vs link_facts {e_lf} DISAGREE")
+                probs.append(f"FATAL {sec}: mapfile {e_map} vs link_facts {e_lf} DISAGREE")
             return e_lf, probs          # cross-checked: prefer link_facts (has load==run check)
         return (e_lf or e_map), probs
 
@@ -421,7 +421,7 @@ def main() -> int:
         die(2, f"--expect-kind {a.expect_kind} but the listing looks like '{kind}' "
                f"(object header lines decide; see addr_annotate.input_kind docstring)")
     print(f"addr_annotate: listing kind = {kind}", file=sys.stderr)
-    if kind in ("elf", "mixed") or a.elf_verify:
+    if kind in ("elf", "mixed"):
         if kind == "mixed":
             die(2, "mixed archive/ELF listing -- one artifact per listing")
         if not a.elf_verify:

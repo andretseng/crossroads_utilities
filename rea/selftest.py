@@ -332,6 +332,7 @@ def main() -> int:
         f"@file:{tmp}/INHERIT.s:TMU \\[dwarf-inherited@fastrts_tmu\\.h:{CALL['sqrtf_tmu']}\\] sqrtf_tmu",
         f"@file:{tmp}/INHERIT.s:TMU \\[dwarf@fastrts_tmu\\.h:{CALL['sinf_tmu']}\\+probe\\] sinf_tmu",
         f"@file:{tmp}/INHERIT.s:TMU \\[unresolved\\] sig=ec307007",
+        f"@file:{tmp}/INHERIT.s:sig=ec307007 op-nibble=0x0 \\(lead only\\)",   # bits [7:4] of 0x7007 (agy review #6: was [3:0])
         label="annot: one source line covering 2 TMU loads is inherited and labelled so; "
               "another file's line resets the attribution")
 
@@ -380,6 +381,11 @@ def main() -> int:
     run(["addr_annotate.py", "--elf-verify", "--elf", str(tmp / "app.out"), "--readelf", str(tmp / "fake_readelf"),
          "--mapfile", str(tmp / "bad.map"), str(raw_e), "-o", "/dev/null"],
         2, r"FATAL", label="addr: ELF mode catches a listing from a different build than the map")
+
+    run(["addr_annotate.py", "--elf-verify", "--elf", str(tmp / "app.out"), "--readelf", str(tmp / "fake_readelf"),
+         str(raw), "-o", "/dev/null"],
+        2, r"--elf-verify given but the listing is an archive",
+        label="addr: --elf-verify on an archive listing is refused (agy review #9: it ran ELF mode)")
 
     print("== lineage ==")
     run(["lineage_check.py", str(raw), str(tmp / "ABS.s"), "--mapfile", str(tmp / "proj.map")],
@@ -487,6 +493,33 @@ def main() -> int:
             n_pass += 1
     else:
         print("  skip  tmu_map.json anchor check (map or SDK header absent)")
+
+    print("== review fixes 2026-12-08 (agy review #7, #8, #10) ==")
+    import tmu_map as tm
+    import addr_annotate as aa
+    import lineage_check as lc
+    def direct(ok, label):
+        global n_checks, n_pass
+        n_checks += 1
+        if ok:
+            n_pass += 1
+            print(f"  ok    {label}")
+        else:
+            fails.append(label)
+    direct(bool(tm.LDC_LINE.match("      aa:\tec70 2017    \tldcl\tp0, c2, [r0], #-92"))
+           and bool(tm.LDC_LINE.match("      ae:\ted60 2017    \tstcl\tp0, c2, [r0], #-92"))
+           and not tm.LDC_LINE.match("      b2:\ted10 7a02    \tvldr\ts7, [r0, #4]"),
+           "tmu_map: probe parser keeps ldcl/stcl sites (cosf_tmu is ldcl) and ignores vldr")
+    src = aa.Source.__new__(aa.Source)
+    src.map, src.proj = {".text.x": [{"load": 0x100, "size": 4, "member": "a.o", "shared_size": False},
+                                     {"load": 0x200, "size": 4, "member": "a.o", "shared_size": False}]}, None
+    info, probs = src.lookup(".text.x")
+    direct(info is None and probs and probs[0].startswith("FATAL"),
+           "addr: a section mapped at two addresses is FATAL (exit 2), not a note with exit 0")
+    raw_line = "   0:   4770         \tbx\tlr"
+    direct(lc.NOTLINKED_SUFFIX.sub("", raw_line + "   ; addr n/a (not linked)") == raw_line
+           and lc.NOTLINKED_SUFFIX.sub("", raw_line + "   ; hand edit") != raw_line,
+           "lineage: the 'addr n/a (not linked)' suffix addr_annotate writes is stripped, other edits are not")
 
     shutil.rmtree(tmp, ignore_errors=True)
     print(f"\nselftest: {n_pass}/{n_checks} checks passed, {len(fails)} FAILED")

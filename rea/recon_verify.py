@@ -49,16 +49,19 @@ missing function, unstated scope, undecoded instructions, or bad input.
 from __future__ import annotations
 
 import argparse
+import io
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 from collections import Counter
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from tmu_annotate import (COP_LINE, COP_LINE_TMPL, SRC_LINE, cop_site_context, decode_gate,  # one set of rules, no fork
-                          discover_mattr, header_line_table, header_sha16, input_kind,
+from tmu_annotate import (COP_LINE, COP_LINE_TMPL, SRC_LINE, cop_site_context, discover_mattr, header_line_table, header_sha16, input_kind,
                           mattr_candidates)
 
 FUNC_HDR = re.compile(r"^([0-9a-f]{8}) <([^>]+)>:\s*$")
@@ -90,7 +93,7 @@ def analyze(lines, hdr_table):
     instruction (same rule as tmu_annotate.cop_site_context, inheritance
     included), so both tools always agree on which helper a site belongs to."""
     tmu, memops = Counter(), Counter()
-    ctx = cop_site_context(lines)
+    ctx = cop_site_context(lines, COP_LINE)   # the --cop N pattern, not tmu_annotate's p0 default (agy review #13)
     for i, line in enumerate(lines):
         if COP_LINE.match(line):
             hdr = ctx.get(i)
@@ -165,11 +168,13 @@ def check_decodable(text: str, stderr_text: str, label: str):
               f"'<unknown>' count is 0, decode unaffected", file=sys.stderr)
 
 
-def main() -> int:
+def parse_args(argv=None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(add_help=True)
     ap.add_argument("--orig", help="raw objdump -d -l listing of the original "
                                    "(.a archive or linked .out); not needed for --discover-mattr")
-    ap.add_argument("--recon", help="compiled reconstruction .o (the artifact to disassemble)")
+    ap.add_argument("--recon", help="compiled reconstruction .o (the artifact to disassemble); "
+                                    "a comma-separated list of .o is allowed -- their functions are merged, "
+                                    "and a name defined twice is refused")
     ap.add_argument("--objdump", required=True)
     ap.add_argument("--readelf", default=None,
                     help="readelf for .ARM.attributes (used to derive --mattr)")
@@ -197,7 +202,48 @@ def main() -> int:
                     help="except N copies of this ORIG-only access (justified in your review notes)")
     ap.add_argument("--allow-recon", action="append", default=[], metavar="mnem:#off[:count]",
                     help="except N copies of this RECON-only access (e.g. ldrd packing two ldr)")
-    a = ap.parse_args()
+    ap.add_argument("--recon-src", default=None, metavar="a.c[,b.c]",
+                    help="--sweep-opt only: the reconstructed C sources to compile at each level")
+    ap.add_argument("--sweep-opt", action="store_true",
+                    help="compile --recon-src once per -O level and compare each result; prints one row per level")
+    ap.add_argument("--cflags", default=None, metavar="FLAGS",
+                    help='--sweep-opt: flags without the -O flag (e.g. "-Wall -mcpu=cortex-m33 -Iinc"); '
+                         "without it the core flags are derived from --elf .ARM.attributes")
+    ap.add_argument("--levels", default="-O0,-Og,-O1,-O2,-O3,-Os,-Oz", metavar="L1,L2,...",
+                    help="--sweep-opt levels to try (default -O0,-Og,-O1,-O2,-O3,-Os,-Oz); the value begins "
+                         "with '-', so write --levels=-Og,-O2 (a space also works: the two tokens are joined)")
+    ap.add_argument("--cc", default=None, metavar="tiarmclang",
+                    help="--sweep-opt compiler (default: FUNC_DISASM_TOOLS, then the CCS installs)")
+    ap.add_argument("--elf", default=None, metavar="APP.out",
+                    help="linked image whose .ARM.attributes the --cflags default is derived from")
+    ap.add_argument("--keep-detail", action="store_true",
+                    help="--sweep-opt: print each level's full comparison output as well as its table row")
+    # a value that begins with '-' ("-Og,-O2") is read as an option by argparse; join the two tokens
+    av = list(sys.argv[1:]) if argv is None else list(argv)
+    for i in range(len(av) - 1, -1, -1):
+        if av[i] in ("--levels", "--cflags") and i + 1 < len(av) and av[i + 1].startswith("-O"):
+            av[i] = f"{av[i]}={av[i + 1]}"
+            del av[i + 1]
+    return ap.parse_args(av)
+
+
+def tool(name: str, extra_dirs=()):
+    """The TI Arm LLVM binary `name`: FUNC_DISASM_TOOLS dirs first, then the CCS installs (as func_disasm.py does)."""
+    dirs = [d for d in str(os.environ.get("FUNC_DISASM_TOOLS", "")).split(os.pathsep) if d]
+    dirs += list(extra_dirs)
+    dirs += [str(p) for p in sorted(Path.home().glob("ti/ccs*/ccs/tools/compiler/ti-cgt-armllvm_*/bin"), reverse=True)]
+    dirs += [str(p) for p in sorted(Path.home().glob("ti/ti_cgt_arm_llvm_*/bin"), reverse=True)]
+    for d in dirs:
+        f = Path(d) / name
+        if f.is_file():
+            return str(f)
+    return None
+
+
+def compare(a: argparse.Namespace) -> tuple[int, dict]:
+    """The comparison itself (unchanged behaviour); returns (exit code, machine-readable summary)."""
+    summary: dict = {"compared": 0, "ok": 0, "tmu_diff": 0, "fieldop_diff": 0,
+                     "only_in_recon": [], "only_in_orig": [], "exit": 2}
     if not a.recon and not (a.discover_mattr and a.obj):
         die(2, "--recon is required (for --discover-mattr, --obj alone is enough)")
     if not a.discover_mattr and not a.orig:
@@ -236,23 +282,36 @@ def main() -> int:
         print("recon_verify: WARNING TMU attribution is NOT hash-anchored (header mismatch accepted)",
               file=sys.stderr)
 
-    probe = a.obj or a.recon
+    recons = [p.strip() for p in str(a.recon or "").split(",") if p.strip()]
+    probe = a.obj or recons[0]
     mattr = mattr_for(a.readelf, probe, a.mattr, a.objdump, a.extra_mattr)
     if a.discover_mattr:
         print(f"recon_verify: --mattr={mattr} decodes {Path(probe).name} with 0 '<unknown>' -- "
               f"use exactly this for the raw objdump step too", file=sys.stderr)
-        return 0
-    mattr = mattr if not a.obj or a.obj == a.recon else mattr_for(a.readelf, a.recon, a.mattr,
-                                                                 a.objdump, a.extra_mattr)
-    rc = subprocess.run([a.objdump, "-d", "-l", "--symbolize-operands",
-                         f"--mattr={mattr}", a.recon],
-                        capture_output=True, text=True)
-    if rc.returncode != 0:
-        die(2, f"objdump on {a.recon} failed: {rc.stderr.strip()[:200]}")
-    recon_funcs = split_funcs(rc.stdout.splitlines())
+        summary["mode"] = "discover-mattr"
+        summary["exit"] = 0
+        return 0, summary
+    mattr = mattr if not a.obj or a.obj in recons else mattr_for(a.readelf, recons[0], a.mattr,
+                                                                a.objdump, a.extra_mattr)
+    recon_out, recon_err = [], []
+    recon_funcs: dict[str, list[str]] = {}
+    for o in recons:
+        rc = subprocess.run([a.objdump, "-d", "-l", "--symbolize-operands",
+                             f"--mattr={mattr}", o],
+                            capture_output=True, text=True)
+        if rc.returncode != 0:
+            die(2, f"objdump on {o} failed: {rc.stderr.strip()[:200]}")
+        recon_out.append(rc.stdout)
+        recon_err.append(rc.stderr)
+        for k, v in split_funcs(rc.stdout.splitlines()).items():
+            if k in recon_funcs:
+                die(2, f"{k}: defined by two --recon objects ({Path(k).name} and {Path(o).name}); the merge would "
+                       f"silently drop one of them")
+            recon_funcs[k] = v
+    recon_out, recon_err = "\n".join(recon_out), "\n".join(recon_err)
     orig_text = Path(a.orig).read_text(errors="replace")
     orig_funcs = split_funcs(orig_text.splitlines())
-    check_decodable(rc.stdout, rc.stderr, f"RECON {Path(a.recon).name}")
+    check_decodable(recon_out, recon_err, "RECON " + ",".join(Path(o).name for o in recons))
     check_decodable(orig_text, "", f"ORIG {Path(a.orig).name}")
     # the original listing was produced by a separate objdump run -- its own
     # decode quality is checked above; its artifact kind is reported because it
@@ -292,11 +351,14 @@ def main() -> int:
           f"missing {len(missing)} (waived: {sorted(waived_missing) or 'none'})")
 
     fails, n_ok = list(unwaived), 0
+    summary["compared"] = len(in_scope)
+    summary["only_in_orig"] = list(unwaived)
     for fn in unwaived:
         fails.append(f"{fn}: in the original scope but absent from RECON.o")
     for fn, rlines in sorted(recon_funcs.items()):
         if fn not in orig_funcs:
             fails.append(f"{fn}: present in RECON but not in the original listing")
+            summary["only_in_recon"].append(fn)
             continue
         if fn not in in_scope:
             print(f"{fn:24} -- RECON function outside the stated scope, not compared", file=sys.stderr)
@@ -320,6 +382,8 @@ def main() -> int:
         if dm: problems.append(f"TMU extra in recon {dict(dm)}")
         if dmo: problems.append(f"field-ops only in ORIG {dict(dmo)}")
         if dmr: problems.append(f"field-ops only in RECON {dict(dmr)}")
+        summary["tmu_diff"] += sum(dt.values()) + sum(dm.values())
+        summary["fieldop_diff"] += sum(dmo.values()) + sum(dmr.values())
         status = "OK" if not problems else "FAIL"
         print(f"{fn:24} tmu={sum(t_o.values())}v{sum(t_r.values())} "
               f"memops={sum(m_o.values())}v{sum(m_r.values())}  {status}"
@@ -328,16 +392,209 @@ def main() -> int:
             fails.append(fn)
         else:
             n_ok += 1
+    summary["ok"] = n_ok
     if fails:
         for f in sorted(set(fails)):
             print(f"  FAIL: {f}", file=sys.stderr)
         print(f"recon_verify: FAIL ({len(set(fails))} problem(s))", file=sys.stderr)
-        return 2
+        summary["exit"] = 2
+        return 2, summary
     print(f"recon_verify: PASS ({n_ok} of {len(in_scope)} in-scope functions compared; TMU and "
           f"field-op multisets match; exceptions: {dict(allow) or 'none'} orig-side, "
           f"{dict(allow_r) or 'none'} recon-side; waived-missing: {sorted(waived_missing) or 'none'})",
           file=sys.stderr)
-    return 0
+    summary["exit"] = 0
+    return 0, summary
+
+
+# ---------------------------------------------------------------- --sweep-opt
+
+# .ARM.attributes -> compiler flags. Each entry states the attribute it was derived from, and the
+# whole set is round-trip checked (compile, read the object's own attributes back) before the sweep runs.
+FP_ARCH_TO_FPU = {
+    "armv8-a fp-d16": "fpv5-sp-d16",     # 16 D registers, single precision (same reading as MATTR_BY_FP_ARCH's "+fp-armv8,+d16,-fp64")
+    "armv8-a fp-d32": "fpv5-d16",
+    "armv7 fpv4-sp-d16": "fpv4-sp-d16",
+    "none": None,
+}
+
+
+def attributes_of(readelf: str, artifact: str) -> dict[str, str]:
+    """{TagName: Description-or-Value} from tiarmreadelf -A."""
+    txt = subprocess.run([readelf, "-A", artifact], capture_output=True, text=True).stdout
+    out: dict[str, str] = {}
+    tag = None
+    for l in txt.splitlines():
+        m = re.search(r"TagName: (\S+)", l)
+        if m:
+            tag = m.group(1)
+            continue
+        m = re.search(r"(?:Description|Value): (.+)", l)
+        if m and tag:
+            out.setdefault(tag, m.group(1).strip())
+            tag = None
+    return out
+
+
+def derive_cflags(readelf: str, elf: str) -> tuple[list[str], list[str]]:
+    """Core arch flags from the image's own .ARM.attributes, plus the lines saying where each came from."""
+    at = attributes_of(readelf, elf)
+    flags, notes = [], []
+    if "CPU_name" not in at:
+        die(2, f"{Path(elf).name}: .ARM.attributes has no CPU_name, so -mcpu cannot be derived; pass --cflags")
+    flags.append(f"-mcpu={at['CPU_name'].lower()}")
+    notes.append(f"-mcpu={at['CPU_name'].lower()}  <- CPU_name {at['CPU_name']!r}"
+                 + (f", CPU_arch {at['CPU_arch']!r}" if "CPU_arch" in at else ""))
+    flags.append("-mthumb")
+    notes.append("-mthumb  <- THUMB_ISA_use " + repr(at.get("THUMB_ISA_use", "absent (v8-M has no ARM state)")))
+    fp = at.get("FP_arch")
+    if fp is None:
+        notes.append("no FP_arch in .ARM.attributes -> no -mfpu/-mfloat-abi added (the image has no FPU use recorded)")
+    elif fp.lower() not in FP_ARCH_TO_FPU:
+        die(2, f"{Path(elf).name}: FP_arch {fp!r} has no recorded -mfpu mapping in recon_verify.py "
+               f"(known: {', '.join(sorted(FP_ARCH_TO_FPU))}); pass --cflags explicitly")
+    else:
+        fpu = FP_ARCH_TO_FPU[fp.lower()]
+        if fpu:
+            flags += [f"-mfpu={fpu}", "-mfloat-abi=hard"]
+            notes.append(f"-mfpu={fpu}  <- FP_arch {fp!r}")
+            notes.append("-mfloat-abi=hard  <- ABI_VFP_args " + repr(at.get("ABI_VFP_args", "absent"))
+                         + " (if that attribute is absent, check this flag yourself)")
+    return flags, notes
+
+
+def sweep(a: argparse.Namespace) -> int:
+    """Compile --recon-src at each -O level and run compare() on every result; print one row per level."""
+    if not a.recon_src or not a.orig:
+        die(2, "--sweep-opt needs --recon-src a.c[,b.c] and --orig ORIG.s")
+    if not a.functions:
+        die(2, "--sweep-opt needs --functions f,g: the scope is what makes a level's row mean something")
+    cc = a.cc or tool("tiarmclang")
+    if not cc:
+        die(2, "tiarmclang not found (set FUNC_DISASM_TOOLS, or pass --cc)")
+    srcs = [Path(s.strip()) for s in a.recon_src.split(",") if s.strip()]
+    for s in srcs:
+        if not s.is_file():
+            die(2, f"--recon-src: no such file: {s}")
+    levels = [l.strip() for l in a.levels.split(",") if l.strip()]
+    KNOWN = ("-O0", "-Og", "-O1", "-O2", "-O3", "-Os", "-Oz")
+    for l in levels:
+        if l not in KNOWN:
+            die(2, f"level {l!r} is not one of {', '.join(KNOWN)} (this tool only sweeps the levels it can name)")
+    if len(set(levels)) != len(levels):
+        die(2, f"--levels repeats a level: {levels}")
+    base = [f for f in str(a.cflags or "").split() if f]
+    derived = []
+    if base and "-mcpu" not in " ".join(base):
+        print("recon_verify: NOTE --cflags carries no -mcpu: the core flags were NOT derived from the image "
+              "(nothing is added behind your back) -- if the object must match the original's "
+              ".ARM.attributes, add -mcpu yourself", file=sys.stderr)
+    if not base:
+        if not a.elf:
+            die(2, "--cflags is empty and no --elf was given: the core flags cannot be derived from nothing "
+                   "(pass --elf APP.out to derive them from .ARM.attributes, or --cflags yourself)")
+        base, derived = derive_cflags(a.readelf, a.elf)
+    tmp = Path(tempfile.mkdtemp(prefix="recon-sweep-"))
+    print(f"recon_verify: --sweep-opt: compiler {cc}; {len(srcs)} source(s); levels {', '.join(levels)}; "
+          f"per-level logs in {tmp}")
+    for l in derived:
+        print(f"recon_verify: DERIVED flag {l}")
+    print(f"recon_verify: flags per level = {' '.join(base)} <level> (the level is the only difference between runs)")
+    if a.elf:
+        # round-trip: do these flags actually reproduce the image's own attributes?
+        probe = tmp / "probe.o"
+        r = subprocess.run([cc, "-c", *base, "-O1", "-o", str(probe), str(srcs[0])],
+                           capture_output=True, text=True)
+        if r.returncode == 0:
+            orig, got = attributes_of(a.readelf, a.elf), attributes_of(a.readelf, str(probe))
+            for k in ("CPU_arch", "FP_arch"):
+                if k in orig or k in got:
+                    same = orig.get(k) == got.get(k)
+                    print(f"recon_verify: round-trip {k}: image {orig.get(k)!r} vs object compiled with the "
+                          f"derived flags {got.get(k)!r} -> {'MATCH' if same else 'DIFFERS (fix --cflags)'}")
+        elif r.returncode != 0:
+            print(f"recon_verify: round-trip probe did not compile ({r.stderr.strip()[:120]}); "
+                  f"the derived flags are unverified", file=sys.stderr)
+    rows = []
+    for lvl in levels:
+        log = tmp / f"level_{lvl}.log"
+        objs, err = [], None
+        for s in srcs:
+            o = tmp / f"{lvl.strip('-')}.o" if len(srcs) == 1 else tmp / f"{lvl.strip('-')}.{s.stem}.o"
+            r = subprocess.run([cc, "-c", *base, lvl, "-o", str(o), str(s)],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                err = f"compile {lvl} {s.name}: exit {r.returncode}: {(r.stderr or r.stdout).strip().splitlines()[-1][:150] if (r.stderr or r.stdout).strip() else 'no output'}"
+                break
+            objs.append(str(o))
+        if err:
+            log.write_text(err + "\n")
+            rows.append({"level": lvl, "compile": "FAILED", "ok": None, "compared": None, "diffs": None,
+                         "only_orig": [], "only_recon": [], "note": err})
+            print(f"  {lvl}: {err} (full output: {log})", file=sys.stderr)
+            continue
+        b = argparse.Namespace(**vars(a))
+        b.recon = ",".join(objs)
+        b.sweep_opt, b.recon_src = False, None
+        buf_out, buf_err = io.StringIO(), io.StringIO()
+        with redirect_stdout(buf_out), redirect_stderr(buf_err):
+            try:
+                _, summ = compare(b)
+            except SystemExit as e:          # a fatal input error is the same at every level -- report and stop
+                print(buf_out.getvalue(), end="")
+                print(buf_err.getvalue(), end="", file=sys.stderr)
+                die(2, f"{lvl}: the comparison itself failed (exit {e.code}); the message above is the reason, "
+                       f"it applies to every level")
+        log.write_text(buf_out.getvalue() + "\n--- stderr ---\n" + buf_err.getvalue())
+        note = ""
+        for line in buf_err.getvalue().splitlines():
+            if "FAIL:" in line:
+                note += line.strip() + "; "
+        rows.append({"level": lvl, "compile": "ok", "ok": summ["ok"], "compared": summ["compared"],
+                     "diffs": summ["fieldop_diff"], "tmu": summ["tmu_diff"],
+                     "only_orig": summ["only_in_orig"], "only_recon": summ["only_in_recon"],
+                     "exit": summ["exit"], "note": note[:300]})
+        if a.keep_detail:
+            print(buf_out.getvalue(), end="")
+    print("\nlevel    compile  functions OK/compared  field-op diffs  TMU diffs  only-in-ORIG  only-in-RECON  log")
+    for r in rows:
+        print(f"{r['level']:8} {r['compile']:8} "
+              + (f"{r['ok']:>2}/{r['compared']:<18}" if r["compared"] is not None else f"{'-':>21}")
+              + (f"{r['diffs']:>13} {r['tmu']:>9}  {len(r['only_orig']):>12}  {len(r['only_recon']):>13}  "
+                 if r["diffs"] is not None else f"{'-':>14} {'-':>9} {'-':>12} {'-':>13}  ")
+              + f"{tmp}/level_{r['level']}.log")
+    good = [r for r in rows if r["compared"] and r["exit"] == 0 and r["ok"] == r["compared"]
+            and not r["only_orig"] and not r["only_recon"]]
+    if good:
+        best = good[0]
+        tie = [r["level"] for r in good]
+        print(f"recon_verify: best level {best['level']} ({best['ok']} of {best['compared']} in-scope functions "
+              f"match; field-op differences 0)"
+              + (f"; ties: {', '.join(tie)} -- the first in --levels order is named, the tie itself is the finding" if len(tie) > 1 else ""))
+        print("recon_verify: SWEEP PASS (a level reproduces the original's multisets exactly); "
+              "other levels differ, so quote the level with the result", file=sys.stderr)
+        return 0
+    # no clean level: name the closest one by (fewest differences, fewest one-side functions)
+    done = [r for r in rows if r["compared"] is not None]
+    if done:
+        best = sorted(done, key=lambda r: (r["diffs"] + r.get("tmu", 0), len(r["only_orig"]) + len(r["only_recon"]),
+                                           -r["ok"]))[0]
+        print(f"recon_verify: no level matches exactly; closest is {best['level']} "
+              f"({best['ok']}/{best['compared']} OK, {best['diffs']} field-op difference(s), "
+              f"{len(best['only_orig'])} only-in-ORIG, {len(best['only_recon'])} only-in-RECON)")
+    else:
+        print("recon_verify: no level compiled -- nothing to compare")
+    print("recon_verify: SWEEP FAIL (no level reproduces the original's multisets; the per-level logs hold "
+          "each comparison)", file=sys.stderr)
+    return 2
+
+
+def main() -> int:
+    a = parse_args()
+    if a.sweep_opt:
+        return sweep(a)
+    rc, _ = compare(a)
+    return rc
 
 
 if __name__ == "__main__":

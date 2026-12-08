@@ -27,6 +27,16 @@ class SessionAudit(unittest.TestCase):
         self.assertEqual((c["numbers"]["used"], c["numbers"]["should"]), (1, 2))
         self.assertIn("72.6", c["numbers"]["missing"][0])
 
+    def test_zero_padded_hex_of_objdump_counts_as_used(self):
+        """2026-12-08 run am13_app_vtor: `tiarmobjdump -h` prints 00000120 / 00010c40 (hex, no 0x); the answer's 0x120 was right
+        but counted as model arithmetic. A plain decimal tool number (2512) must not back 0x2512."""
+        c = self.run_audit([("bash", {"command": "tiarmobjdump -h app.out"},
+                             "  3 .text               00010c40 00000120 00000120 TEXT\n  size 2512 bytes")],
+                           "Text is 0x10c40 bytes at 0x00000120 (0x120); the table holds 0x2512 entries.")
+        self.assertEqual(c["numbers"]["should"], 4)
+        self.assertEqual(len(c["numbers"]["missing"]), 1)
+        self.assertIn("0x2512", c["numbers"]["missing"][0])
+
     def test_rounded_tool_number_counts_as_used(self):
         c = self.run_audit([("bash", {"command": "python3 x.py"}, "real = 72.5842")], "OV trips at 72.58 V.")
         self.assertEqual(c["numbers"]["missing"], [])

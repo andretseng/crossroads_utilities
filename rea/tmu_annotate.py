@@ -406,7 +406,7 @@ def main() -> int:
             note = f"  ; TMU [{how}] {field}{trm_note(trm_names)}"
         else:
             field = (f"sig={sig} "
-                     f"op-nibble=0x{int(m.group(3), 16) & 0xF0 >> 4:X} (lead only)")
+                     f"op-nibble=0x{(int(m.group(3), 16) & 0xF0) >> 4:X} (lead only)")
             note = f"  ; TMU [{how}] {field}"
         if how == "CONFLICT":
             print(f"  CONFLICT at input line {idx}: dwarf@fastrts_tmu.h:{hdr_ln}="

@@ -49,7 +49,7 @@ TEMPLATE_FLAGS = ("uint32_t sw_{name}_{k}(float x, float y, uint32_t f) {{ float
                   "for (int i = 0; i < {k}; i++) a = a * 1.5f + y; "
                   "uint32_t r = {call}; return r + (uint32_t)a + f; }}")
 
-LDC_LINE = re.compile(r"^\s+[0-9a-f]+:\s+([0-9a-f]{4})\s+([0-9a-f]{4})\s+(ldc|stc|cdp)\s+(.*)$")
+LDC_LINE = re.compile(r"^\s+[0-9a-f]+:\s+([0-9a-f]{4})\s+([0-9a-f]{4})\s+(ldc|ldcl|stc|stcl|cdp)\s+(.*)$")
 SYM_LINE = re.compile(r"^(?:00000000 <(sw_\w+)>:|Disassembly of section \.text\.(sw_\w+):)$")
 
 

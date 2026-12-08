@@ -48,6 +48,7 @@ from tmu_annotate import input_kind, NOTE
 
 TMU_SUFFIX = re.compile(r"\s*;\s*TMU .*$")
 ABS_SUFFIX = re.compile(r"\s+@abs (0x[0-9a-f]+)$")
+NOTLINKED_SUFFIX = re.compile(r"\s*;\s*addr n/a \(not linked\)$")   # written by addr_annotate.py for an unlinked section
 INSERTED = re.compile(r"^\s*;\s*(ADDR|TMU-HEADER|>>>)")  # tool-inserted comment lines
 INS_ADDR = re.compile(r"^\s+([0-9a-f]+):\s.*@abs (0x[0-9a-f]+)")
 SYM_ADDR = re.compile(r"^([0-9a-f]{8}) <[^>]+>:\s+@abs (0x[0-9a-f]+)")
@@ -92,7 +93,7 @@ def main() -> int:
     i = 0
     for n, line in enumerate(fin, 1):
         if i < len(raw):
-            core = ABS_SUFFIX.sub("", TMU_SUFFIX.sub("", line))
+            core = NOTLINKED_SUFFIX.sub("", ABS_SUFFIX.sub("", TMU_SUFFIX.sub("", line)))
             if line == raw[i] or core == raw[i]:
                 i += 1
                 continue

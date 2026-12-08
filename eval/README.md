@@ -21,3 +21,12 @@ python3 /home/andre/utilities/eval/score_answer.py ANSWER.md \
 ```bash
 cd /home/andre/utilities/eval && python3 -m unittest
 ```
+
+## loop_run.py — challenge-question runs in ~/exploring_lab (2026-12-08)
+
+```bash
+uv run ~/utilities/eval/loop_run.py start QID medium     # empty /tmp/loop_<RUN_ID>/, manifest, prints the prompt (send /new in Pi first)
+uv run ~/utilities/eval/loop_run.py collect RUN_ID       # session + harness logs + answer, leak/git/level checks, audit -> scorecards/RUN_ID.json
+```
+Exit 1 from collect = a problem was found (no answer, wrong level, project changed, reads of the lab / earlier sessions / other /tmp files).
+Verdict stays "pending" until the grader fills `verdict`, `wrong`, `violations` in the scorecard. Tests: `python -m unittest test_loop_run`.

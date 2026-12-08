@@ -103,6 +103,7 @@ def as_float(s: str):
         return None
 
 
+BARE_HEX = re.compile(r"(?<![\w.])[0-9A-Fa-f]{4,16}(?![\w.])")
 ADHOC = re.compile(r"python3?\s+-c\b|python3?\s+-\s*<<|\bawk\b|\bbc\b|node\s+-e\b")
 
 
@@ -130,7 +131,14 @@ def tool_numbers(calls, scripts: bool = False) -> set:
             f = as_float(m.group(1))
             if f is not None:
                 vals.add(f)
+        vals.update(bare_hex(c["result"]))
     return vals
+
+
+def bare_hex(text: str) -> list:
+    """Hex printed without 0x by objdump/readelf/nm (00000120, 00010c40): zero-padded or with a hex letter (2026-12-08 am13_app_vtor).
+    A plain decimal like 2512 is not read as hex."""
+    return [float(int(t, 16)) for t in BARE_HEX.findall(text) if t[0] == "0" or re.search(r"[A-Fa-f]", t)]
 
 
 TRIVIAL = {0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 100.0, 1000.0, 1e6, 1e9, 1e-3, 1e-6, 1e-9}
@@ -147,7 +155,7 @@ def script_numbers(calls, pool: set) -> tuple[set, dict]:
         if c["name"] == "write" or not adhoc(c) or reads_own(c, own):
             continue
         code = c["cmd"].split("<<", 1)[-1] if "<<" in c["cmd"] else c["cmd"]
-        outs = [f for f in (as_float(m.group(1)) for m in NUM.finditer(c["result"])) if f is not None]
+        outs = [f for f in (as_float(m.group(1)) for m in NUM.finditer(c["result"])) if f is not None] + bare_hex(c["result"])
         scripts.append(({m.group(1) for m in NUM.finditer(code)}, outs))
     traced, done = set(), set()
     while True:

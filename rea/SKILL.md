@@ -1,6 +1,6 @@
 ---
 name: lib-inspect
-description: "Use when working with a prebuilt ARM static library (.a), a linked firmware image (.out) or its disassembly: identifying TI AM13E230x TMU (CDE p0) instructions with TRM cross-check, stamping/verifying link addresses from a .map, proving annotated listings faithful to the raw objdump, or rebuild-verifying reconstructed C sources."
+description: "Use when working with a prebuilt ARM static library (.a), a linked firmware image (.out) or its disassembly: identifying TI AM13E230x TMU (CDE p0) instructions with TRM cross-check, stamping/verifying link addresses from a .map, proving annotated listings faithful to the raw objdump, reading the initial values of data objects (.cinit) and .rodata strings, reading DWARF (signatures, locals, struct layouts, inlined functions), or rebuild-verifying reconstructed C sources (including which -O level reproduces the original)."
 ---
 
 # Library inspection (disassembly, TMU, link addresses)
@@ -33,20 +33,75 @@ each step below states which exit code means what, and the suite in
 - Linker **symbol** values carry the Thumb bit (`0x23a1`); instruction bases
   come from the section address (`0x23a0`).
 
-## Flow (all tools run with `uv` from this directory)
+## One function of the linked image: `func_disasm.py`, not `tiarmobjdump -d > dis.txt`
+
+Use `uv run /home/andre/utilities/rea/func_disasm.py PROJECT --build B FUNC` when the question is *what this one
+linked function does* (which register it builds, which system address it writes,
+which word its literal pool holds). Redirecting a whole `objdump -d` to a file
+and reading slices back with `sed`/`awk` gives the same numbers once, but no tool
+output carries them and nothing is traceable afterwards; `func_disasm.py` prints
+the symbol range only and appends the resolution to the instruction that created
+it, and every line ends with a source tag naming the `.out` and the command
+(`# S4 = /path/APP.out via tiarmobjdump -d --start-address=... --stop-address=...`).
+It fails loudly (exit 2) rather than guessing when the build folder holds no or
+several `.out` (several: name one with `--out FILE`, which must be a file inside
+`PROJECT/B`), when the symbol is absent or matches more than once, when `readelf -s`
+and `nm` disagree, or when a listing line is not in the shape objdump prints.
+
+## Is an address in the image at all? `--find-address`, not `objdump -d > file` + grep/python
+
+When the question is about the whole image rather than one function -- *does any
+code address SCB->VTOR (0xE000ED08)? does any table hold that pointer?* -- i.e. an
+absence or presence claim you intend to assert, run
+`uv run /home/andre/utilities/rea/func_disasm.py PROJECT --build B --find-address ADDR` (no FUNC; giving both is
+refused). Do **not** run `tiarmobjdump -d APP.out > dis.txt` and count the hex
+string with grep or a script: a text count misses the two forms a compiler
+actually emits -- a value split into `movw`/`movt` halves, and a value reached as
+`base + #offset` (`movw r0, #0xed00` + `movt r0, #0xe000` + `str r1, [r0, #8]`
+addresses 0xE000ED08 while the string "ed08" need not appear anywhere) -- and the
+listing it counts through is bigger than the context it is read in. The tool
+prints only the findings: functions and instructions scanned, every code hit (the
+function, the instruction, whether the value is a constant, a load address or a
+store address, and how it was built), every data word equal to the address in the
+loaded sections with its section and covering symbol (a pointer in a table holds
+it without any instruction building it), and the two counts that bound the
+answer: the address computations whose base or offset it could not resolve, and
+the lines objdump printed as `<unknown>`. Zero hits is a normal, printable answer
+(exit 0) -- but quote it only together with the tool's scope line, which says a
+hit can hide in those two counts: "no code writes VTOR" is then established for
+what the tool resolved, not for the image.
+
+Use the RAW -> TMU -> ADDR layers above instead when the question is about a
+*prebuilt library*, about TMU (`pN`) instructions, or about stamping/verifying
+link addresses across a whole artifact: `func_disasm.py` reads a linked `.out`
+only, decodes nothing beyond movw/movt pairs, PC-relative literal loads and
+`add` of a resolved register with an immediate, and never names an address built
+by other arithmetic at run time (a register offset such as `[r0, r3, lsl #2]` is
+printed as NOT CONSTANT, and MSR/MRS registers are not addresses). It says so on
+its own scope line; quote that line with any summary of its result.
+
+## Flow (every tool runs as `uv run /home/andre/utilities/rea/TOOL.py`, from any directory)
+
+Steps 7c/7d sit **after step 6**: once the listing is verified, they give the *data and types for
+reconstruction* (what each initialized object holds at boot, what each function's signature and line
+order are). Step 7b runs **before you call a rebuild "not equivalent"** -- a mismatch at one guessed
+`-O` level is not a reconstruction failure until the sweep says no level matches.
 
 | # | gate | command | pass |
 |---|---|---|---|
 | 0 | which artifact | `ar t LIB.a`; `readelf -h APP.out \| grep Type` | kind known |
 | 1 | this copy is the linked copy | `cmp PROJ/lib/rtlib/LIB.a SDK/.../LIB.a` | byte-identical |
-| 2 | feature set decodes everything | `uv run recon_verify.py --discover-mattr --objdump OD --readelf RE --obj ARTIFACT` | prints a `--mattr` with 0 `<unknown>`, plus the count per candidate |
+| 2 | feature set decodes everything | `uv run /home/andre/utilities/rea/recon_verify.py --discover-mattr --objdump OD --readelf RE --obj ARTIFACT` | prints a `--mattr` with 0 `<unknown>`, plus the count per candidate |
 | 3 | the one raw artifact | `tiarmobjdump -d -h -r -t -l --symbolize-operands --mattr=<step 2> ARTIFACT > ART_raw.s` and `grep -c '<unknown>' ART_raw.s` | 0 unknowns |
-| 4 | TMU sites named | `uv run tmu_annotate.py --map tmu_map.json --trm trm_tmu.json ART_raw.s -o ART_tmu.s` | 0 (all named, notes self-checked) |
-| 5a | addresses, `.a` listing | `uv run addr_annotate.py --mapfile PROJ.map [--project P --build B] ART_tmu.s -o ART_abs.s` | 0 (every section linked; both sources = cross-check) |
-| 5b | addresses, `.out` listing | `uv run addr_annotate.py --elf-verify --elf APP.out --readelf RE [--mapfile PROJ.map] ART_tmu.s -o ART_abs.s` | 0 (sections anchored to section headers; with `--mapfile`, every function symbol matched to the map) |
-| 6 | layer is faithful | `uv run lineage_check.py ART_raw.s ART_abs.s --mapfile PROJ.map` (or `--kind elf` for a `.out` listing) | 0, **before** deleting any intermediate |
-| 7 | reconstruction equivalent | `uv run recon_verify.py --orig ART_raw.s --recon RECON.o --objdump OD --readelf RE --tmu-map tmu_map.json --functions a,b,c [--allow 'mnem:#off:n'] [--allow-recon ...] [--allow-missing FN]` | 0 |
-| 8 | the flow itself still works | `uv run selftest.py` (no toolchain needed) | 0, `selftest: N/N checks passed, 0 FAILED` |
+| 4 | TMU sites named | `uv run /home/andre/utilities/rea/tmu_annotate.py --map tmu_map.json --trm trm_tmu.json ART_raw.s -o ART_tmu.s` | 0 (all named, notes self-checked) |
+| 5a | addresses, `.a` listing | `uv run /home/andre/utilities/rea/addr_annotate.py --mapfile PROJ.map [--project P --build B] ART_tmu.s -o ART_abs.s` | 0 (every section linked; both sources = cross-check) |
+| 5b | addresses, `.out` listing | `uv run /home/andre/utilities/rea/addr_annotate.py --elf-verify --elf APP.out --readelf RE [--mapfile PROJ.map] ART_tmu.s -o ART_abs.s` | 0 (sections anchored to section headers; with `--mapfile`, every function symbol matched to the map) |
+| 6 | layer is faithful | `uv run /home/andre/utilities/rea/lineage_check.py ART_raw.s ART_abs.s --mapfile PROJ.map` (or `--kind elf` for a `.out` listing) | 0, **before** deleting any intermediate |
+| 7 | reconstruction equivalent | `uv run /home/andre/utilities/rea/recon_verify.py --orig ART_raw.s --recon RECON.o --objdump OD --readelf RE --tmu-map tmu_map.json --functions a,b,c [--allow 'mnem:#off:n'] [--allow-recon ...] [--allow-missing FN]` | 0 |
+| 7b | which `-O` level the original was built at | `uv run /home/andre/utilities/rea/recon_verify.py --sweep-opt --orig ART_raw.s --recon-src SRC_DIR/a.c --cflags "<flags without -O>" --objdump OD --readelf RE --elf APP.out --functions a,b,c [--levels=-Og,-O2] [--keep-detail]` | 0 only when one level compares every in-scope function with no difference; otherwise 2 with the closest level named |
+| 7c | the image's data side | `uv run /home/andre/utilities/rea/image_data.py APP.out [--strings] [--at ADDR] [--json]` | 0 (every `.cinit`/binit record decoded by a handler the tool knows; every decoded run equals its section size) |
+| 7d | the image's DWARF side | `uv run /home/andre/utilities/rea/dwarf_facts.py APP.out [--cu N \| --func N \| --type N \| --producer]` | 0 (`--func` of an inline-only function legitimately exits 2: it has no line table of its own) |
+| 8 | the flow itself still works | `uv run /home/andre/utilities/rea/selftest.py` (no toolchain needed), plus `test_image_data.py`, `test_dwarf_facts.py`, `test_recon_verify.py` | 0, `N/N checks passed, 0 FAILED` |
 
 Run step 8 after **any** change to these tools, and before trusting a run: the
 flow's only defence against a tool that reports success while writing wrong
@@ -87,6 +142,37 @@ text is that suite plus the note self-check inside `tmu_annotate.py`.
   listings in your notes (see VERIFICATION.md pattern). `--functions` states
   the campaign scope: without it, a recon `.o` covering 2 of 9 functions could
   report a bare PASS.
+- Step 7b proves nothing about the source; it measures the **level**. The level
+  is what decides how many field accesses survive into the listing, so a
+  comparison at one guessed level can pass while the original was built at
+  another. Quote the level with the result, and quote the table when levels
+  tie. When `--cflags` is omitted the core flags are derived from the image's
+  own `.ARM.attributes` (`CPU_name`→`-mcpu`, `THUMB_ISA_use`→`-mthumb`,
+  `FP_arch`→`-mfpu`, `ABI_VFP_args`→`-mfloat-abi`) -- printed as derived, then
+  round-trip checked by compiling the source and reading `CPU_arch`/`FP_arch`
+  back out of the object; a `DIFFERS` line means fix `--cflags`, not the source.
+  A level whose compile fails is printed as a row of dashes with the compiler's
+  error, never dropped.
+- Step 7c prints what the image's **data** holds before any code runs: the
+  handler table names each copy record's handler (`__TI_Handler_Table_Base[i]`,
+  Thumb bit cleared -- said on the line), the LZSS decoder is the one
+  transcribed from `__TI_decompress_lzss`, and any handler outside
+  `__TI_decompress_lzss / __TI_decompress_none / __TI_zero_init[_nomemset]`
+  stops the tool by name (an undecoded record would otherwise show up as a
+  symbol with no bytes). Each run's decoded length is compared with the section
+  size, so a mis-read record fails rather than silently truncating. The bytes it
+  prints for an `OBJECT` symbol are labelled with their origin (copy record /
+  file bytes / zero); it is **not** established what a running program holds,
+  nor what `.noinit`/`.persistent` objects contain.
+- Step 7d prints DWARF facts and only DWARF facts, from **GNU** `readelf` (the
+  TI readelf is used for the `CPU_arch` gate and nothing else; each line carries
+  the source tag of the command that produced it). Type strings are built by
+  following `DW_AT_type` references, so they are the tool's reconstruction of
+  what the compiler saw -- and DWARF describes the level it was recorded at,
+  never what the code does at run time. `DW_AT_HP_opt_level` values are printed
+  verbatim and deliberately not turned into an `-O` name; that is step 7b's job.
+  readelf's `[++]` view-marker rows carry no address: they are counted and
+  skipped, so no address is attributed from them.
 
 ## Reading the result
 
@@ -128,3 +214,28 @@ text is that suite plus the note self-check inside `tmu_annotate.py`.
   field accesses", nothing more.
 - `lineage_check.py --kind elf` checks ELF anchoring; only `--kind archive`
   re-derives `@abs` from a map, because a linked image needs no stamping.
+
+## Family scope (every tool here, including the 2026-12-08 additions)
+
+- Cortex-M33 / **ARM v8-M Mainline** images built by TI Arm LLVM: each tool
+  reads `CPU_arch` with `tiarmreadelf -A` first and refuses any other core with
+  exit 2 (an MSPM0 GCC image prints `ARM v6S-M` and is refused -- M0+ and R5F
+  need their own tools).
+- Tool lookup: `FUNC_DISASM_TOOLS` directories first, then the CCS installs
+  (`~/ti/ccs*/ccs/tools/compiler/ti-cgt-armllvm_*/bin`, then
+  `~/ti/ti_cgt_arm_llvm_*/bin`), newest first; `--objdump/--readelf/--cc` and
+  `--gnu-readelf` override it. Every external command is echoed as a `Sn`
+  source tag on the lines it produced.
+- DWARF is read by **GNU readelf only** (`/usr/bin/readelf` by default;
+  `--gnu-readelf` to point elsewhere). TI's readelf prints no DWARF, so a tool
+  that claimed to read it with TI's binary would be inventing the answer; every
+  DWARF line in `dwarf_facts.py` output names the GNU command behind it.
+- `recon_verify.py --sweep-opt` writes only into a `tempfile.mkdtemp` directory
+  and prints its path; the vault, project and SDK trees stay read-only.
+
+## func_disasm.py scope (Claude 2026-12-08)
+
+Cortex-M33 (ARM v8-M Mainline) images built by TI Arm LLVM only: it reads `CPU_arch` with `tiarmreadelf -A` and refuses any other core
+(exit 2; M0+ GCC and R5F need their own tools). objdump runs with `--mattr=+fp-armv8d16,+dsp`, so FPU/DSP instructions are decoded
+(E63 Debug: 5259 `<unknown>` lines without it, 0 with it). Register tracking forgets r0-r3/r12/lr after a call, every register a
+pop/ldm/ldrd writes, a written-back base, and all values at a branch target; a failing readelf/nm/objdump stops the tool (exit 2).
